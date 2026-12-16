@@ -1,0 +1,81 @@
+# SignalSpec
+
+**A codebase-aware product decision and spec compiler.** SignalSpec ingests raw customer feedback, deterministically prioritizes what to build next, proposes 2–3 engineering solution paths grounded in your *actual* repo files, and lets you either **launch a coding agent** (Claude Code) or **hand an execution-ready ticket to an engineer**.
+
+> Full product + engineering specification: [`docs/MASTER_PLAN.md`](docs/MASTER_PLAN.md) · Current status & open items: [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) · Agent/contributor guide: [`CLAUDE.md`](CLAUDE.md)
+
+## Why it exists
+
+AI coding agents made writing code cheap; the bottleneck moved upstream:
+
+1. **Noise → Decision** — founders drown in unstructured feedback and guess what to build.
+2. **Decision → Execution** — vague requests handed to agents/engineers without codebase constraints cause drift and rework.
+
+SignalSpec is the *feasibility & decision layer* between raw customer evidence and verified engineering execution. ICP: technical founders and lean product-engineering teams (2–20 people) already using Claude Code / Cursor.
+
+## Pipeline
+
+```
+Stage 0  Index repo (zero git clone, 3-tier token-budgeted map)      POST /api/repos/index   (SSE)
+Stage 1  Ingest feedback: scrub, verbatim-verify quotes, dedupe      POST /api/signals/run   (SSE)
+Stage 2  Cluster, map to modules, detect contradictions
+Stage 3  Deterministic prioritization (Strategy Lenses, E0 effort)   pure client+server math
+Stage 4  On-demand 2–3 solution options, file paths verified         POST /api/clusters/[id]/solve (SSE)
+Stage 5  Interactive spec compiler (Decision Gates → Readiness %)    pure client
+         → Dual handoff: coding-agent CLI / engineer packet
+```
+
+Key invariants: LLMs never compute scores or quote offsets (deterministic code does); every quote must be an exact substring of the scrubbed input; every cited file path must exist in the repo manifest (or be tagged `[NEW FILE]`); private source code is never persisted.
+
+## Three entry paths
+
+| Path | What | Needs |
+| :-- | :-- | :-- |
+| **A** | Pre-indexed `dubinc/dub` demo workspace (`/workspace/demo-dub`) | nothing |
+| **B** | Any public GitHub repo | BYOK LLM key (+ server `GITHUB_PUBLIC_PAT`) |
+| **C** | Private repos via GitHub App user-to-server OAuth | GitHub App + BYOK key |
+
+BYOK = bring your own Anthropic / Gemini / OpenAI key, kept only in browser `sessionStorage` and sent per request. Consumer `claude.ai` OAuth tokens are never accepted.
+
+## Tech stack
+
+Next.js 15 (App Router, `output: 'standalone'`) · React 19 · TypeScript strict · Tailwind · Vercel AI SDK (`ai`, `@ai-sdk/anthropic|google|openai`) · Zod · Cloud Firestore (`(default)` DB) · Vitest + Testing Library · Docker (`node:22-alpine`) on Google Cloud Run.
+
+## Repository layout
+
+```
+src/
+  app/                  layout, landing page, workspace/[id] page, api/* routes
+  components/           ui/ (design system), landing/, workspace/, evidence/, handoff/, modals/
+  hooks/                useSSEStream, useBYOKKeys, useWorkspaceState
+  data/                 demoDubWorkspace.ts (Path A fixture)
+  types/signalspec.ts   frozen shared domain, SSE and Firestore contracts
+  lib/
+    constants.ts        lens weights, effort brackets, readiness weights, limits
+    engine/             deduper, verifier, scorer, pathVerifier, compiler (pure, deterministic)
+    repo/               tierSelector, github (REST+GraphQL), local
+    llm/                structuredClient (BYOK), prompts (XML fencing), sse
+    db/firestore.ts     persistence, tenant isolation, rate limits
+    security/crypto.ts  AES-256-GCM cookies, SSRF validation, redaction
+scripts/seed-demo.ts    seeds the demo workspace
+docs/                   MASTER_PLAN.md, PROJECT_STATUS.md
+Dockerfile, deploy.sh, DEPLOYMENT.md, SECURITY_AUDIT.md, .env.example
+```
+
+## Local development
+
+```bash
+npm install
+npm run dev          # http://localhost:3000 — click Path A, no keys needed
+npm run lint && npm run typecheck && npm test && npm run build
+```
+
+Copy `.env.example` to `.env.local` for Firestore/GitHub/session settings. For the optional dev-only Local Agent Bridge set `ENABLE_LOCAL_AGENT_BRIDGE=true` and `TARGET_REPO_DIR` (never in production).
+
+## Deployment
+
+Cloud Run on the GCP free tier ($0–$2/mo): see [`DEPLOYMENT.md`](DEPLOYMENT.md) and `deploy.sh`. Security/spec audit: [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
+
+## Non-goals
+
+No billing, Stripe, paywalls or usage metering (the `repoSource: public | oauth | local` boundary is preserved for future gating). No cloud sandboxes for agents — SignalSpec is a control plane, not an executor.
