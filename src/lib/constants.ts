@@ -336,13 +336,13 @@ export const DEFAULT_PROVIDER_MODELS: Readonly<
   vertex: {
     provider: "vertex",
     label: "Vertex AI",
-    fast: "gemini-2.5-flash",
-    deep: "gemini-2.5-pro",
+    fast: "gemini-3-flash-preview",
+    deep: "gemini-3.1-pro-preview",
   },
 } as const;
 
-/** Default Vertex AI region (Gemini 2.5 is served here; independent of the Cloud Run region). */
-export const VERTEX_DEFAULT_LOCATION = "us-central1";
+/** Default Vertex AI location (`global` serves Gemini 3.x models; independent of the Cloud Run region). */
+export const VERTEX_DEFAULT_LOCATION = "global";
 
 /** Encrypted HttpOnly cookie names and anonymous Path B workspace expiry duration. */
 export const SESSION_COOKIES = {

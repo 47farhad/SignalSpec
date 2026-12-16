@@ -269,10 +269,18 @@ function createLanguageModel(
       return openai(modelId);
     }
     case "vertex": {
+      const project =
+        process.env.GOOGLE_VERTEX_PROJECT || process.env.GOOGLE_CLOUD_PROJECT;
+      const location =
+        process.env.GOOGLE_VERTEX_LOCATION || VERTEX_DEFAULT_LOCATION;
       const vertex = createVertex({
-        project:
-          process.env.GOOGLE_VERTEX_PROJECT || process.env.GOOGLE_CLOUD_PROJECT,
-        location: process.env.GOOGLE_VERTEX_LOCATION || VERTEX_DEFAULT_LOCATION,
+        project,
+        location,
+        ...(location === "global" && project
+          ? {
+              baseURL: `https://aiplatform.googleapis.com/v1/projects/${project}/locations/global/publishers/google`,
+            }
+          : {}),
       });
       return vertex(modelId);
     }
