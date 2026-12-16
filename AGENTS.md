@@ -7,7 +7,7 @@ Read first: [`README.md`](README.md) (overview), [`docs/MASTER_PLAN.md`](docs/MA
 ## Commands
 - `npm run dev` · `npm run lint` · `npm run typecheck` · `npm test` (Vitest) · `npm run build`
 - Full gate before claiming done: `npm run lint && npx tsc --noEmit && npm test && npm run build`
-- Deploy: `./deploy.sh` (see `DEPLOYMENT.md`); always target `--project=signalspec-prod`.
+- Deploy: GitHub Actions CI/CD (`.github/workflows/{ci,deploy,terraform}.yml`) + Terraform (`infra/terraform/`, runtime in `asia-south1`, state bucket `signalspec-prod-tfstate` in `us-central1`, dedicated `signalspec-runtime` SA); `./deploy.sh` is a manual CLI fallback (see `DEPLOYMENT.md`). Always target `--project=signalspec-prod`.
 
 ## Hard rules (spec-locked, covered by `complianceAudit.test.ts`)
 - Shared types live in `src/types/signalspec.ts` and constants in `src/lib/constants.ts`; treat as frozen contracts — change deliberately, update tests.

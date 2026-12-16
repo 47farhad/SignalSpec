@@ -14,13 +14,13 @@ _2026-12-16. Start here, then read `AGENTS.md`, `README.md`, `docs/PROJECT_STATU
 ### 1. Enable Path B — public repo indexing (needs user input)
 - User must create a read-only fine-grained GitHub PAT (public repos only) → store as secret `GITHUB_PUBLIC_PAT`:
   `printf '%s' 'TOKEN' | gcloud secrets create GITHUB_PUBLIC_PAT --data-file=- --project=signalspec-prod`
-- Redeploy: `./deploy.sh` (it auto-mounts any existing optional secrets; `NEXT_PUBLIC_GITHUB_APP_SLUG` defaults to `signalspec`).
+- Add `"GITHUB_PUBLIC_PAT"` to `active_optional_secrets` in `infra/terraform/terraform.tfvars` and push to `main` (so `terraform.yml` mounts the secret; `./deploy.sh` remains a manual fallback, and `NEXT_PUBLIC_GITHUB_APP_SLUG` defaults to `signalspec`).
 - Path B also needs a user BYOK key (Anthropic/Gemini/OpenAI) entered in the UI.
 - Use `request_secret` to collect the token; never paste secrets in chat or commit them.
 
 ### 2. Enable Path C — private repos (needs user input)
 - User creates a **GitHub App** (can't be automated): permissions strictly `Contents: Read-only` + `Metadata: Read-only`; webhooks off; enable "Request user authorization (OAuth) during installation" and "Expire user authorization tokens"; callback URL `https://signalspec-enndsztika-el.a.run.app/api/auth/github/callback`.
-- Create secrets `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`; set `NEXT_PUBLIC_GITHUB_APP_SLUG=<actual slug>` when running `deploy.sh` (it is baked into the client build, so a rebuild is required).
+- Create secrets `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`; add them to `active_optional_secrets` and update `github_app_slug` in `infra/terraform/terraform.tfvars`, set the `NEXT_PUBLIC_GITHUB_APP_SLUG` GitHub repo variable (it is baked into the client build, so a rebuild is required), and push to `main` so `terraform.yml` mounts the secrets and `deploy.yml` rebuilds with the new slug (`./deploy.sh` remains a manual fallback).
 - Keep total active secrets ≤ 6 (currently 1: `SESSION_ENCRYPTION_KEY`).
 
 ### 3. Verify live LLM pipelines for real

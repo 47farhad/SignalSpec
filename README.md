@@ -59,6 +59,8 @@ src/
     security/crypto.ts  AES-256-GCM cookies, SSRF validation, redaction
 scripts/seed-demo.ts    seeds the demo workspace
 docs/                   MASTER_PLAN.md, PROJECT_STATUS.md
+.github/workflows/      ci.yml, deploy.yml, terraform.yml (WIF-based CI/CD)
+infra/terraform/        GCP infra (Cloud Run, Firestore, Artifact Registry, IAM/WIF)
 Dockerfile, deploy.sh, DEPLOYMENT.md, SECURITY_AUDIT.md, .env.example
 ```
 
@@ -74,7 +76,7 @@ Copy `.env.example` to `.env.local` for Firestore/GitHub/session settings. For t
 
 ## Deployment
 
-Cloud Run on the GCP free tier ($0–$2/mo): see [`DEPLOYMENT.md`](DEPLOYMENT.md) and `deploy.sh`. Security/spec audit: [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
+Terraform (`infra/terraform/`) and GitHub Actions CI/CD (`.github/workflows/`) deploy to Cloud Run in `asia-south1` (Mumbai) using keyless Workload Identity Federation (WIF). `deploy.sh` remains available as a manual CLI fallback; see [`DEPLOYMENT.md`](DEPLOYMENT.md). Security/spec audit: [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Non-goals
 

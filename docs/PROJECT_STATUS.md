@@ -29,8 +29,8 @@ The plan asked for HTTP/2 (`--use-http2`). Cloud Run's flag makes it speak clear
 
 ## Not done / next steps
 
-1. **Path B (public repo indexing)** needs `GITHUB_PUBLIC_PAT` in Secret Manager and a user BYOK key.
-2. **Path C (private repos)** needs a GitHub App (Contents + Metadata read-only, OAuth during install, expiring tokens, callback `https://<service>.run.app/api/auth/github/callback`) → secrets `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, and `NEXT_PUBLIC_GITHUB_APP_SLUG` env var; redeploy with `deploy.sh`.
+1. **Path B (public repo indexing)** needs `GITHUB_PUBLIC_PAT` in Secret Manager (added to `active_optional_secrets` in `infra/terraform/terraform.tfvars` and pushed to `main`) and a user BYOK key.
+2. **Path C (private repos)** needs a GitHub App (Contents + Metadata read-only, OAuth during install, expiring tokens, callback `https://<service>.run.app/api/auth/github/callback`) → secrets `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, added to `active_optional_secrets` + `github_app_slug` in `infra/terraform/terraform.tfvars`, plus the `NEXT_PUBLIC_GITHUB_APP_SLUG` GitHub repo variable; push to `main` so `terraform.yml` mounts the secrets and `deploy.yml` rebuilds (`./deploy.sh` remains a manual fallback).
 3. Optional: `DEMO_FALLBACK_GEMINI_KEY` + `DEMO_PASSCODE` for keyless reviewers (max 6 secrets total to stay free).
 4. Live (non-demo) LLM pipelines (`/api/repos/index`, `/api/signals/run`, `/api/clusters/[id]/solve`) are covered by unit tests with mocked providers; they have **not** been exercised end-to-end against real GitHub/LLM APIs.
 5. Future (deliberately disabled in UI): Cursor Cloud Agents, GitHub `@claude`/`@copilot` trigger, Linear Agent connectors; billing.

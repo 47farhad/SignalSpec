@@ -61,7 +61,7 @@ resource "google_project_iam_member" "github_deployer" {
 
 resource "google_storage_bucket_iam_member" "github_deployer_tfstate" {
   bucket = "signalspec-prod-tfstate"
-  role   = "roles/storage.objectAdmin"
+  role   = "roles/storage.admin"
   member = "serviceAccount:${google_service_account.github_deployer.email}"
 }
 
