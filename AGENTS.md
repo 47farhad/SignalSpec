@@ -1,0 +1,24 @@
+# AGENTS.md — SignalSpec
+
+Shared instructions for all coding agents (Claude Code, Antigravity, Codex, etc.). `CLAUDE.md` imports this file.
+
+Read first: [`README.md`](README.md) (overview), [`docs/MASTER_PLAN.md`](docs/MASTER_PLAN.md) (authoritative spec: formulas, schemas, API/SSE contracts, env vars), [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) (deployed state, open items).
+
+## Commands
+- `npm run dev` · `npm run lint` · `npm run typecheck` · `npm test` (Vitest) · `npm run build`
+- Full gate before claiming done: `npm run lint && npx tsc --noEmit && npm test && npm run build`
+- Deploy: `./deploy.sh` (see `DEPLOYMENT.md`); always target `--project=signalspec-prod`.
+
+## Hard rules (spec-locked, covered by `complianceAudit.test.ts`)
+- Shared types live in `src/types/signalspec.ts` and constants in `src/lib/constants.ts`; treat as frozen contracts — change deliberately, update tests.
+- `src/lib/engine/*` is pure and deterministic (no `node:*` imports, runs on client and server). LLMs never compute scores or `sourceOffset`.
+- No `git clone`, no `shell: true`, no `console.*`, no `localStorage`. BYOK keys only in `sessionStorage`; never accept `claude.ai` consumer OAuth tokens.
+- Private repo source is never persisted or logged; tenant-scoped Firestore paths (`users/{githubUserId}/...`).
+- Local Agent Bridge is dev-only with 4 guardrails; must stay disabled in production.
+- No billing/paywall code.
+- Prioritization formula and lens table: MASTER_PLAN §6 Stage 3. UI rubric (restrained dark-zinc theme, semantic color only, mono for ids/paths/scores, `tabular-nums`): MASTER_PLAN §3.
+
+## Conventions
+- Tests sit next to code in `__tests__/`. Keep diffs minimal, match existing patterns, reuse existing utilities.
+- Keep `next.config.ts` `serverExternalPackages: ['@google-cloud/firestore']` and `output: 'standalone'`.
+- Cloud Run uses `--no-use-http2` (see PROJECT_STATUS).
