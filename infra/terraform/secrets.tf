@@ -13,19 +13,11 @@ resource "google_secret_manager_secret" "session_encryption_key" {
   depends_on = [google_project_service.apis]
 }
 
-resource "google_secret_manager_secret" "optional" {
+data "google_secret_manager_secret" "optional" {
   for_each = toset(var.active_optional_secrets)
 
   project   = var.project_id
   secret_id = each.key
-
-  replication {
-    auto {}
-  }
-
-  lifecycle {
-    prevent_destroy = true
-  }
 
   depends_on = [google_project_service.apis]
 }

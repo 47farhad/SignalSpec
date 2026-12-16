@@ -67,7 +67,7 @@ resource "google_cloud_run_v2_service" "signalspec" {
           name = env.key
           value_source {
             secret_key_ref {
-              secret  = google_secret_manager_secret.optional[env.key].secret_id
+              secret  = data.google_secret_manager_secret.optional[env.key].secret_id
               version = "latest"
             }
           }
