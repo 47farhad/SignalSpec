@@ -13,7 +13,7 @@ set -euo pipefail
 # ==============================================================================
 
 PROJECT_ID="${PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null || true)}}"
-REGION="${REGION:-us-central1}"
+REGION="${REGION:-asia-south1}"
 SERVICE_NAME="${SERVICE_NAME:-signalspec}"
 AR_REPO="${AR_REPO:-signalspec}"
 GITHUB_APP_SLUG="${NEXT_PUBLIC_GITHUB_APP_SLUG:-signalspec}"

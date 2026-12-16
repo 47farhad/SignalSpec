@@ -5,7 +5,7 @@ _2026-12-16. Start here, then read `AGENTS.md`, `README.md`, `docs/PROJECT_STATU
 ## Where things stand
 - Repo: https://github.com/47farhad/SignalSpec (private), branch `main`, everything committed and pushed.
 - Code complete for all 6 stages. Last gate: lint, tsc, 147/147 tests (15 suites), `next build` all pass.
-- Deployed: GCP project `signalspec-prod`, Cloud Run `signalspec` (`us-central1`) at https://signalspec-enndsztika-uc.a.run.app. Live smoke test passes (health, SSR, demo workspace, Firestore create, tenant isolation, bridge disabled).
+- Deployed: GCP project `signalspec-prod`, Cloud Run `signalspec`, Firestore `(default)`, and Artifact Registry `signalspec` in `asia-south1` (Mumbai) at https://signalspec-enndsztika-el.a.run.app (Terraform remote state bucket `signalspec-prod-tfstate` remains in `us-central1`). Live smoke test passes (health, SSR, demo workspace, Firestore create, tenant isolation, bridge disabled).
 - Only **Path A** (pre-indexed `dubinc/dub` demo) works end-to-end in production today.
 - Always pass `--project=signalspec-prod` to gcloud (the user's default project is `sb-12-prod`; do not touch it).
 
@@ -19,7 +19,7 @@ _2026-12-16. Start here, then read `AGENTS.md`, `README.md`, `docs/PROJECT_STATU
 - Use `request_secret` to collect the token; never paste secrets in chat or commit them.
 
 ### 2. Enable Path C — private repos (needs user input)
-- User creates a **GitHub App** (can't be automated): permissions strictly `Contents: Read-only` + `Metadata: Read-only`; webhooks off; enable "Request user authorization (OAuth) during installation" and "Expire user authorization tokens"; callback URL `https://signalspec-enndsztika-uc.a.run.app/api/auth/github/callback`.
+- User creates a **GitHub App** (can't be automated): permissions strictly `Contents: Read-only` + `Metadata: Read-only`; webhooks off; enable "Request user authorization (OAuth) during installation" and "Expire user authorization tokens"; callback URL `https://signalspec-enndsztika-el.a.run.app/api/auth/github/callback`.
 - Create secrets `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`; set `NEXT_PUBLIC_GITHUB_APP_SLUG=<actual slug>` when running `deploy.sh` (it is baked into the client build, so a rebuild is required).
 - Keep total active secrets ≤ 6 (currently 1: `SESSION_ENCRYPTION_KEY`).
 

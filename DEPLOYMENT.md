@@ -67,7 +67,7 @@ Create a GitHub App at **GitHub Settings -> Developer settings -> GitHub Apps ->
 ### Set Target Project & Region
 ```bash
 export PROJECT_ID="your-gcp-project-id"
-export REGION="us-central1"
+export REGION="asia-south1"
 gcloud config set project "${PROJECT_ID}"
 ```
 
@@ -146,6 +146,24 @@ gcloud artifacts repositories list-cleanup-policies signalspec \
 gcloud artifacts docker images list \
   "${REGION}-docker.pkg.dev/${PROJECT_ID}/signalspec/signalspec"
 ```
+
+---
+
+## 4b. Terraform + GitHub Actions CI/CD
+
+Infrastructure is defined in `infra/terraform/` (Cloud Run, Firestore `(default)`, and Artifact Registry in `asia-south1` Mumbai; remote state bucket `signalspec-prod-tfstate` in `us-central1`) and shipped by `.github/workflows/`:
+
+| Workflow | Trigger | Purpose |
+| :--- | :--- | :--- |
+| `ci.yml` | PR / push to `main` | Full gate (lint, tsc, tests, build), `terraform fmt`/`validate`, and `terraform plan` on PRs touching `infra/terraform/**` |
+| `deploy.yml` | Push to `main` (non-docs/infra) or manual | Gate, build image (SHA tag) to Artifact Registry, `gcloud run services update --image`, `/api/healthz` smoke test |
+| `terraform.yml` | Manual (`plan`/`apply`) or push touching `infra/terraform/**` | Plan + apply under the `production` environment (enable required reviewers there for manual approval) |
+
+Auth is keyless via Workload Identity Federation (`google-github-actions/auth`); no service account keys are stored in GitHub.
+
+Required GitHub repository **variables** (Settings → Secrets and variables → Actions → Variables): `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER`, `GCP_DEPLOYER_SA`, `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_GITHUB_APP_SLUG`.
+
+`./deploy.sh` (section 4) remains available as a manual CLI fallback.
 
 ---
 

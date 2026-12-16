@@ -18,10 +18,11 @@ Built in 6 gated stages (0→5) by an orchestrating agent delegating to subagent
 ## Deployed state
 
 - GCP project: **`signalspec-prod`** (billing linked). The local default `gcloud` project (`sb-12-prod`) is intentionally untouched — always pass `--project=signalspec-prod`.
-- Cloud Run service `signalspec`, region `us-central1`: https://signalspec-enndsztika-uc.a.run.app
+- Cloud Run service `signalspec`, region `asia-south1` (Mumbai): https://signalspec-enndsztika-el.a.run.app
 - Config: min 0 / max 3 instances, 1 vCPU, 1 GiB, concurrency 50, timeout 300s, CPU throttling, `ENABLE_LOCAL_AGENT_BRIDGE=false`.
-- Firestore `(default)` Native DB (no TTL/PITR/backups); Artifact Registry keeps latest 2 images; Secret Manager currently holds `SESSION_ENCRYPTION_KEY` only.
+- Firestore `(default)` Native DB in `asia-south1` (no TTL/PITR/backups); Artifact Registry `signalspec` in `asia-south1` (keeps latest 2 images); Terraform remote state bucket `signalspec-prod-tfstate` remains in `us-central1` (Always Free US GCS); Secret Manager currently holds `SESSION_ENCRYPTION_KEY` only.
 - Live smoke test (passing): healthz, SSR of `/` and `/workspace/demo-dub`, demo API (24 signals / 4 clusters), workspace create with HttpOnly+Secure cookie, owner read 200, no-cookie read 403, local bridge 403 in prod.
+- IaC/CI: Terraform in `infra/terraform/` and GitHub Actions in `.github/workflows/` (`ci.yml`, `deploy.yml`, `terraform.yml`) with keyless Workload Identity Federation. `deploy.sh` stays as a manual fallback. See `DEPLOYMENT.md` §4b.
 
 ### Decision that deviates from the plan
 The plan asked for HTTP/2 (`--use-http2`). Cloud Run's flag makes it speak cleartext h2c to the container, but Next's `server.js` is HTTP/1.1, which broke requests. The service uses **`--no-use-http2`**; Cloud Run still serves HTTP/2 to clients over TLS. `deploy.sh` and `DEPLOYMENT.md` reflect this.

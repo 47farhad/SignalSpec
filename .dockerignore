@@ -31,3 +31,7 @@ deploy.sh
 **/__tests__
 vitest.config.ts
 vitest.setup.ts
+
+# Infra & CI (not needed in build context)
+infra
+.github
