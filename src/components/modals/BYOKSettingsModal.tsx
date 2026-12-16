@@ -1,0 +1,203 @@
+'use client';
+
+import { useState, type FormEvent } from 'react';
+import { Eye, EyeOff, Info, Lock } from 'lucide-react';
+import type { LLMProviderId } from '@/types/signalspec';
+import { DEFAULT_PROVIDER_MODELS } from '@/lib/constants';
+import { Button, Input, ModalShell, SegmentedControl } from '@/components/ui';
+import { useBYOKKeys, validateBYOKKey } from '@/hooks/useBYOKKeys';
+
+const PROVIDER_ORDER: readonly LLMProviderId[] = ['anthropic', 'google', 'openai'];
+const KEY_PLACEHOLDERS: Record<LLMProviderId, string> = {
+  anthropic: 'sk-ant-api…',
+  google: 'AIza…',
+  openai: 'sk-…',
+};
+
+export interface BYOKSettingsModalProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+export function BYOKSettingsModal({ open, onClose }: BYOKSettingsModalProps) {
+  if (!open) return null;
+  return <BYOKSettingsForm onClose={onClose} />;
+}
+
+function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
+  const { settings, saveSettings, clearSettings } = useBYOKKeys();
+  const [provider, setProvider] = useState<LLMProviderId>(settings?.provider ?? 'anthropic');
+  const [apiKey, setApiKey] = useState(settings?.apiKey ?? '');
+  const [modelFast, setModelFast] = useState(settings?.modelFast ?? '');
+  const [modelDeep, setModelDeep] = useState(settings?.modelDeep ?? '');
+  const [passcode, setPasscode] = useState(settings?.demoPasscode ?? '');
+  const [reveal, setReveal] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const models = DEFAULT_PROVIDER_MODELS[provider];
+  const keyError = validateBYOKKey(apiKey);
+  const canSave = !keyError && (apiKey.trim().length > 0 || passcode.trim().length > 0);
+
+  function changeProvider(next: LLMProviderId) {
+    setProvider(next);
+    setModelFast('');
+    setModelDeep('');
+  }
+
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const result = saveSettings({ provider, apiKey, modelFast, modelDeep, demoPasscode: passcode });
+    if (result.ok) onClose();
+    else setSubmitError(result.error);
+  }
+
+  function onClear() {
+    clearSettings();
+    setApiKey('');
+    setModelFast('');
+    setModelDeep('');
+    setPasscode('');
+    setSubmitError(null);
+  }
+
+  const shownError = keyError ?? submitError;
+
+  return (
+    <ModalShell
+      open
+      onClose={onClose}
+      size="md"
+      title="Bring your own key"
+      description="Powers indexing, extraction and solving. Your key is attached to each request and never stored server-side."
+      footer={
+        <>
+          <Button variant="danger" size="sm" className="mr-auto" onClick={onClear} disabled={!settings}>
+            Clear Session Key
+          </Button>
+          <Button variant="secondary" size="sm" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" form="byok-settings-form" variant="primary" size="sm" disabled={!canSave}>
+            Save to session
+          </Button>
+        </>
+      }
+    >
+      <form id="byok-settings-form" className="flex flex-col gap-5" onSubmit={onSubmit} noValidate>
+        <fieldset className="flex flex-col gap-2">
+          <legend className="mb-2 text-xs font-medium text-fg-muted">Provider</legend>
+          <SegmentedControl
+            aria-label="LLM provider"
+            fullWidth
+            value={provider}
+            onChange={changeProvider}
+            options={PROVIDER_ORDER.map((id) => ({ value: id, label: DEFAULT_PROVIDER_MODELS[id].label }))}
+          />
+          <p className="font-mono text-2xs text-fg-subtle">
+            fast <span className="text-fg-muted">{models.fast}</span> · deep{' '}
+            <span className="text-fg-muted">{models.deep}</span>
+          </p>
+        </fieldset>
+
+        <div className="flex flex-col gap-2">
+          <label htmlFor="byok-api-key" className="text-xs font-medium text-fg-muted">
+            API key
+          </label>
+          <div className="relative">
+            <Input
+              id="byok-api-key"
+              data-autofocus
+              mono
+              type={reveal ? 'text' : 'password'}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={KEY_PLACEHOLDERS[provider]}
+              value={apiKey}
+              invalid={Boolean(shownError)}
+              aria-describedby="byok-key-feedback"
+              onChange={(event) => {
+                setApiKey(event.target.value);
+                setSubmitError(null);
+              }}
+              className="pr-9"
+            />
+            <button
+              type="button"
+              onClick={() => setReveal((v) => !v)}
+              aria-label={reveal ? 'Hide key' : 'Show key'}
+              className="focus-ring absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-md text-fg-subtle hover:text-fg"
+            >
+              {reveal ? <EyeOff className="size-3.5" aria-hidden="true" /> : <Eye className="size-3.5" aria-hidden="true" />}
+            </button>
+          </div>
+          <p id="byok-key-feedback" role={shownError ? 'alert' : undefined} className="min-h-4 text-xs text-rose-300">
+            {shownError}
+          </p>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex flex-col gap-2">
+            <label htmlFor="byok-model-fast" className="text-xs font-medium text-fg-muted">
+              Fast model <span className="text-fg-subtle">(optional)</span>
+            </label>
+            <Input
+              id="byok-model-fast"
+              mono
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={models.fast}
+              value={modelFast}
+              onChange={(event) => setModelFast(event.target.value)}
+            />
+          </div>
+          <div className="flex flex-col gap-2">
+            <label htmlFor="byok-model-deep" className="text-xs font-medium text-fg-muted">
+              Deep model <span className="text-fg-subtle">(optional)</span>
+            </label>
+            <Input
+              id="byok-model-deep"
+              mono
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={models.deep}
+              value={modelDeep}
+              onChange={(event) => setModelDeep(event.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <label htmlFor="byok-passcode" className="text-xs font-medium text-fg-muted">
+            Reviewer demo passcode <span className="text-fg-subtle">(optional)</span>
+          </label>
+          <Input
+            id="byok-passcode"
+            mono
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="Unlocks the rate-limited fallback key"
+            value={passcode}
+            onChange={(event) => setPasscode(event.target.value)}
+          />
+        </div>
+
+        <div role="note" className="flex gap-2.5 rounded-lg border border-sky-400/20 bg-sky-400/[0.06] p-3">
+          <Info className="mt-0.5 size-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+          <p className="text-xs leading-relaxed text-fg-muted">
+            <span className="font-medium text-fg">Claude Code / Max.</span> SignalSpec never asks for, stores, or proxies{' '}
+            <code className="font-mono text-fg">claude.ai</code> consumer OAuth session tokens (
+            <code className="font-mono text-fg">CLAUDE_CODE_OAUTH_TOKEN</code>). Claude Max / Team subscribers can use
+            Anthropic Console API key credits here, while Stage 5 hands off directly to your local{' '}
+            <code className="font-mono text-fg">claude</code> CLI.
+          </p>
+        </div>
+
+        <p className="flex items-center gap-2 font-mono text-2xs text-fg-subtle">
+          <Lock className="size-3 shrink-0" aria-hidden="true" />
+          Stored strictly in browser sessionStorage • Sent statelessly per request • Never persisted or logged
+        </p>
+      </form>
+    </ModalShell>
+  );
+}

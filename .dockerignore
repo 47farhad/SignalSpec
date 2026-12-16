@@ -1,0 +1,33 @@
+# Dependencies & build artifacts
+node_modules
+.next
+out
+build
+coverage
+tsconfig.tsbuildinfo
+
+# Version control & local secrets
+.git
+.gitignore
+.env
+.env.*
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.DS_Store
+
+# Documentation & deployment scripts (not needed in runtime build context)
+DEPLOYMENT.md
+SECURITY_AUDIT.md
+deploy.sh
+
+# Test files & test fixtures
+**/*.test.ts
+**/*.test.tsx
+**/__tests__
+vitest.config.ts
+vitest.setup.ts

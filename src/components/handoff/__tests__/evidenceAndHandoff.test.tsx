@@ -1,0 +1,391 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type {
+  AuthMeResponse,
+  CompiledSpecOutput,
+  LocalBridgeLaunchResponse,
+  OpportunityCluster,
+  SignalRunDoc,
+  SignalUnit,
+} from '@/types/signalspec';
+import { EvidenceDrawer, type EvidenceDrawerProps } from '@/components/evidence';
+import { DualHandoffPanel } from '@/components/handoff';
+
+const QUOTE_1 = 'We will cancel if invites stay admin-only.';
+const QUOTE_2 = 'The invite button throws an error every time.';
+const BUFFER = `Intro line.\n${QUOTE_1}\nMiddle text.\n${QUOTE_2}\nEnd.`;
+
+function span(quote: string): [number, number] {
+  const start = BUFFER.indexOf(quote);
+  return [start, start + quote.length];
+}
+
+function makeSignal(overrides: Partial<SignalUnit> = {}): SignalUnit {
+  return {
+    id: 'S-01',
+    verbatimQuote: QUOTE_1,
+    sourceOffset: span(QUOTE_1),
+    authorId: 'acct-42',
+    segment: 'enterprise',
+    sourceLabel: 'Intercom',
+    type: 'churn_risk',
+    sentiment: 'churn_risk',
+    capabilityRelation: 'missing_capability',
+    mappedModules: ['src/invites.ts'],
+    verified: true,
+    ...overrides,
+  };
+}
+
+const SIGNALS: SignalUnit[] = [
+  makeSignal(),
+  makeSignal({
+    id: 'S-02',
+    verbatimQuote: QUOTE_2,
+    sourceOffset: span(QUOTE_2),
+    authorId: null,
+    segment: 'default',
+    sourceLabel: 'GitHub Issue #412',
+    type: 'blocker',
+  }),
+  makeSignal({
+    id: 'S-03',
+    verbatimQuote: 'Hallucinated quote',
+    sourceOffset: [0, 0],
+    verified: false,
+    quarantineReason: 'Quote not found in buffer',
+  }),
+];
+
+function makeRun(overrides: Partial<SignalRunDoc> = {}): SignalRunDoc {
+  return {
+    id: 'run-1',
+    scrubbedInputHash: 'hash',
+    extractorVersion: 'v1',
+    rawInputTruncated: BUFFER,
+    scrubbedBuffer: BUFFER,
+    offsetMap: [],
+    authorDedupVerified: true,
+    signalUnits: SIGNALS,
+    clusters: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+const CLUSTER: OpportunityCluster = {
+  id: 'CL-01',
+  slug: 'invite-permissions',
+  title: 'Invite permissions',
+  summary: 'Admins block invites.',
+  signalIds: ['S-01'],
+  mappedModules: [],
+  dominantCapabilityRelation: 'missing_capability',
+  contradiction: null,
+};
+
+function drawerProps(overrides: Partial<EvidenceDrawerProps> = {}): EvidenceDrawerProps {
+  return {
+    open: true,
+    onClose: vi.fn(),
+    latestRun: makeRun(),
+    signals: SIGNALS,
+    highlightedSignalId: null,
+    onUpdateSignalOverride: vi.fn(),
+    ...overrides,
+  };
+}
+
+function makeSpec(overrides: Partial<CompiledSpecOutput> = {}): CompiledSpecOutput {
+  return {
+    clusterId: 'CL-01',
+    slug: 'invite-permissions',
+    title: 'Invite permissions',
+    selectedOptionTier: 'A',
+    activeGateChoices: {},
+    readiness: {
+      total: 60,
+      optionSelectedScore: 25,
+      pathsVerifiedScore: 20,
+      decisionGatesScore: 15,
+      evidenceAndCriteriaScore: 0,
+      resolvedGatesCount: 1,
+      totalGatesCount: 3,
+      unverifiedPathsCount: 0,
+    },
+    sections: {
+      problemStatement: '',
+      solutionArchitecture: '',
+      impactedFiles: [],
+      inScope: [],
+      nonGoals: [],
+      patchedNonGoals: [],
+      edgeCases: [],
+      acceptanceCriteria: [],
+      patchedAcceptanceCriteria: [],
+      executionContract: [],
+      patchedContractClauses: [],
+    },
+    agentSpecMarkdown: '# Spec body',
+    engineerHandoffMarkdown: '# Engineering Handoff Packet',
+    cliCommand: 'claude "Implement the verified specification at .claude/specs/invite-permissions.md"',
+    githubIssueUrl: 'https://github.com/acme/app/issues/new?title=Invite',
+    ...overrides,
+  };
+}
+
+function renderPanel(spec: CompiledSpecOutput = makeSpec()) {
+  return render(
+    <DualHandoffPanel
+      workspaceId="ws-1"
+      repoFullName="acme/app"
+      repoSource="public"
+      cluster={CLUSTER}
+      compiledSpec={spec}
+    />,
+  );
+}
+
+function stubFetch(me: AuthMeResponse, launch?: LocalBridgeLaunchResponse) {
+  const fn = vi.fn(async (url: string) => {
+    const body = url === '/api/auth/me' ? me : launch;
+    return { ok: true, status: 200, json: async () => body } as Response;
+  });
+  vi.stubGlobal('fetch', fn);
+  return fn;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+});
+
+describe('EvidenceDrawer', () => {
+  it('highlights the exact verbatim quote for highlightedSignalId and follows prop changes', () => {
+    const props = drawerProps({ highlightedSignalId: 'S-01' });
+    const { rerender } = render(<EvidenceDrawer {...props} />);
+
+    const first = document.querySelector('[data-signal-span="S-01"]');
+    expect(first?.querySelector('mark')?.textContent).toBe(QUOTE_1);
+    expect(first).toHaveAttribute('aria-pressed', 'true');
+    expect(document.querySelector('[data-signal-span="S-02"]')).toHaveAttribute('aria-pressed', 'false');
+
+    rerender(<EvidenceDrawer {...props} highlightedSignalId="S-02" />);
+    expect(document.querySelector('[data-signal-span="S-02"]')).toHaveAttribute('aria-pressed', 'true');
+    expect(document.querySelector('[data-signal-span="S-01"]')).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('never drops transcript characters when offsets overlap or are out of range', () => {
+    const overlapping = [
+      makeSignal({ sourceOffset: [BUFFER.indexOf(QUOTE_1), BUFFER.indexOf(QUOTE_1) + 20] }),
+      makeSignal({ id: 'S-02', sourceOffset: [BUFFER.indexOf(QUOTE_1) + 10, BUFFER.length + 500] }),
+      makeSignal({ id: 'S-04', sourceOffset: [-5, 3] }),
+    ];
+    render(<EvidenceDrawer {...drawerProps({ signals: overlapping })} />);
+
+    const transcript = screen.getByTestId('transcript').cloneNode(true) as HTMLElement;
+    transcript.querySelectorAll('sup').forEach((el) => el.remove());
+    expect(transcript.textContent).toBe(BUFFER);
+  });
+
+  it('selects on span click and scrolls the matching card into view', () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const onSelectSignal = vi.fn();
+    render(<EvidenceDrawer {...drawerProps({ onSelectSignal })} />);
+
+    fireEvent.click(document.querySelector('[data-signal-span="S-02"]') as HTMLElement);
+
+    expect(onSelectSignal).toHaveBeenCalledWith('S-02');
+    const card = document.querySelector('[data-signal-card="S-02"]');
+    expect(scrollIntoView.mock.contexts).toContain(card);
+  });
+
+  it('locates a card in the transcript via the Locate button', () => {
+    const onSelectSignal = vi.fn();
+    render(<EvidenceDrawer {...drawerProps({ onSelectSignal })} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Locate S-01 in transcript' }));
+
+    expect(onSelectSignal).toHaveBeenCalledWith('S-01');
+    expect(document.querySelector('[data-signal-span="S-01"]')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('shows the unverified-author banner only when authorDedupVerified is false', () => {
+    const text = 'Unverified unique authors — deduped by text similarity';
+    const { rerender } = render(<EvidenceDrawer {...drawerProps()} />);
+    expect(screen.queryByText(text)).not.toBeInTheDocument();
+
+    rerender(<EvidenceDrawer {...drawerProps({ latestRun: makeRun({ authorDedupVerified: false }) })} />);
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+
+  it('scopes cards by cluster / all / quarantined and filters by search', () => {
+    render(<EvidenceDrawer {...drawerProps({ activeCluster: CLUSTER })} />);
+
+    expect(screen.getByRole('radio', { name: /Active Cluster \(1\)/ })).toBeChecked();
+    expect(document.querySelector('[data-signal-card="S-01"]')).toBeInTheDocument();
+    expect(document.querySelector('[data-signal-card="S-02"]')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('radio', { name: /All Signals \(3\)/ }));
+    expect(document.querySelector('[data-signal-card="S-02"]')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('radio', { name: /Quarantined \(1\)/ }));
+    expect(document.querySelectorAll('[data-signal-card]')).toHaveLength(1);
+    expect(screen.getByText('Quote not found in buffer')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('radio', { name: /All Signals/ }));
+    fireEvent.change(screen.getByLabelText('Search evidence'), { target: { value: 'github issue' } });
+    expect(document.querySelectorAll('[data-signal-card]')).toHaveLength(1);
+    expect(document.querySelector('[data-signal-card="S-02"]')).toBeInTheDocument();
+  });
+
+  it('emits inline overrides for type, segment, excluded and modules, and resets', () => {
+    const onUpdateSignalOverride = vi.fn();
+    const signals = [makeSignal({ userOverrides: { type: 'churn_risk' } }), SIGNALS[1]];
+    render(<EvidenceDrawer {...drawerProps({ signals, onUpdateSignalOverride })} />);
+    const card = within(document.querySelector('[data-signal-card="S-01"]') as HTMLElement);
+
+    fireEvent.change(card.getByLabelText('Type for S-01'), { target: { value: 'blocker' } });
+    expect(onUpdateSignalOverride).toHaveBeenLastCalledWith('S-01', { type: 'blocker' });
+
+    fireEvent.click(card.getByRole('radio', { name: /Default/ }));
+    expect(onUpdateSignalOverride).toHaveBeenLastCalledWith('S-01', { segment: 'default' });
+
+    fireEvent.click(card.getByRole('button', { name: 'Score inclusion for S-01' }));
+    expect(onUpdateSignalOverride).toHaveBeenLastCalledWith('S-01', { excluded: true });
+
+    fireEvent.click(card.getByRole('button', { name: 'Remove src/invites.ts from S-01' }));
+    expect(onUpdateSignalOverride).toHaveBeenLastCalledWith('S-01', { mappedModules: [] });
+
+    const input = card.getByLabelText('Add module to S-01');
+    fireEvent.change(input, { target: { value: 'src/auth.ts' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onUpdateSignalOverride).toHaveBeenLastCalledWith('S-01', {
+      mappedModules: ['src/invites.ts', 'src/auth.ts'],
+    });
+
+    fireEvent.click(card.getByRole('button', { name: /Reset Overrides/ }));
+    expect(onUpdateSignalOverride).toHaveBeenLastCalledWith('S-01', { type: undefined });
+
+    const other = within(document.querySelector('[data-signal-card="S-02"]') as HTMLElement);
+    expect(other.queryByRole('button', { name: /Reset Overrides/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('DualHandoffPanel', () => {
+  it('renders the spec path, readiness reminder, CLI command copy and connector seams', async () => {
+    stubFetch({ authenticated: false, localBridgeEnabled: false });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderPanel();
+
+    expect(screen.getAllByText(/\.claude\/specs\/invite-permissions\.md/).length).toBeGreaterThan(0);
+    expect(screen.getByText('2 Decision Gates unresolved')).toBeInTheDocument();
+    expect(screen.getByTestId('cli-command')).toHaveTextContent('Implement the verified specification');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy CLI Command' }));
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledWith(makeSpec().cliCommand);
+
+    expect(screen.getAllByText('Coming Soon')).toHaveLength(3);
+    expect(screen.getByText('Cursor Cloud Agents')).toBeInTheDocument();
+    expect(screen.getByText('GitHub Issue @claude / @copilot Trigger')).toBeInTheDocument();
+    expect(screen.getByText('Linear Agent Assignment')).toBeInTheDocument();
+  });
+
+  it('shows 100% Agent Ready and toggles the spec preview', () => {
+    stubFetch({ authenticated: false, localBridgeEnabled: false });
+    renderPanel(makeSpec({ readiness: { ...makeSpec().readiness, total: 100, resolvedGatesCount: 3 } }));
+
+    expect(screen.getByText('100% Agent Ready')).toBeInTheDocument();
+    expect(screen.queryByTestId('spec-preview')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Preview \.claude\/specs\/invite-permissions\.md/ }));
+    expect(screen.getByTestId('spec-preview')).toHaveTextContent('# Spec body');
+  });
+
+  it('downloads the spec markdown under its slug filename', () => {
+    stubFetch({ authenticated: false, localBridgeEnabled: false });
+    URL.createObjectURL = vi.fn(() => 'blob:mock');
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    renderPanel();
+
+    fireEvent.click(screen.getByRole('button', { name: /Download \.claude\/specs\/invite-permissions\.md/ }));
+
+    expect(click.mock.contexts[0]).toHaveProperty('download', 'invite-permissions.md');
+  });
+
+  it('explains the opt-in bridge guardrails when localBridgeEnabled is false', async () => {
+    const fetchMock = stubFetch({ authenticated: false, localBridgeEnabled: false });
+    renderPanel();
+
+    expect(await screen.findByText(/ENABLE_LOCAL_AGENT_BRIDGE=true/)).toHaveTextContent('TARGET_REPO_DIR');
+    expect(fetchMock).toHaveBeenCalledWith('/api/auth/me', expect.anything());
+    expect(screen.queryByRole('button', { name: 'Launch via Local Agent Bridge' })).not.toBeInTheDocument();
+  });
+
+  it('POSTs to the Local Agent Bridge with the Bearer token when enabled', async () => {
+    const launch: LocalBridgeLaunchResponse = {
+      launched: false,
+      specFilePath: '.claude/specs/invite-permissions.md',
+      cliCommand: 'claude "..."',
+      message: 'Spec written (dry run).',
+    };
+    const fetchMock = stubFetch({ authenticated: false, localBridgeEnabled: true, localBridgeToken: 'tok-123' }, launch);
+    renderPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Write Spec Only (Dry Run)' }));
+
+    expect(await screen.findByText('Spec written (dry run).')).toBeInTheDocument();
+    const call = fetchMock.mock.calls.find(([url]) => url === '/api/local-bridge/launch');
+    expect(call).toBeDefined();
+    const init = (call as unknown as [string, RequestInit])[1];
+    expect(init.method).toBe('POST');
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer tok-123' });
+    expect(JSON.parse(init.body as string)).toEqual({
+      workspaceId: 'ws-1',
+      clusterId: 'CL-01',
+      slug: 'invite-permissions',
+      specMarkdown: '# Spec body',
+      dryRun: true,
+    });
+    expect(screen.getAllByText('.claude/specs/invite-permissions.md').length).toBeGreaterThan(0);
+  });
+
+  it('surfaces bridge launch pid and errors', async () => {
+    const fetchMock = stubFetch(
+      { authenticated: false, localBridgeEnabled: true, localBridgeToken: 'tok-123' },
+      { launched: true, pid: 4242, specFilePath: '.claude/specs/x.md', cliCommand: '', message: 'Launched.' },
+    );
+    renderPanel();
+    fireEvent.click(await screen.findByRole('button', { name: 'Launch via Local Agent Bridge' }));
+    expect(await screen.findByText(/pid 4242/)).toBeInTheDocument();
+
+    fetchMock.mockImplementationOnce(async () => ({ ok: false, status: 401, json: async () => ({ error: 'Nope' }) }) as Response);
+    fireEvent.click(screen.getByRole('button', { name: 'Launch via Local Agent Bridge' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Nope'));
+  });
+
+  it('shows the Engineer Handoff Packet with copy and a pre-filled GitHub Issue link', async () => {
+    stubFetch({ authenticated: false, localBridgeEnabled: false });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderPanel();
+
+    fireEvent.click(screen.getByRole('radio', { name: '2. Hand Off to Engineer' }));
+
+    expect(screen.getByTestId('handoff-preview')).toHaveTextContent('# Engineering Handoff Packet');
+    expect(screen.getByRole('button', { name: /Download invite-permissions-handoff\.md/ })).toBeInTheDocument();
+    const link = screen.getByRole('link', { name: /Open Pre-Filled GitHub Issue/ });
+    expect(link).toHaveAttribute('href', 'https://github.com/acme/app/issues/new?title=Invite');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy Engineer Packet' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('# Engineering Handoff Packet'));
+  });
+});

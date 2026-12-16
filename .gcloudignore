@@ -1,0 +1,15 @@
+.gcloudignore
+.git
+.gitignore
+node_modules/
+.next/
+out/
+coverage/
+.env
+.env.*
+*.log
+npm-debug.log*
+tsconfig.tsbuildinfo
+**/__tests__/
+**/*.test.ts
+**/*.test.tsx

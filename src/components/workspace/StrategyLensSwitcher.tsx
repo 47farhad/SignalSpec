@@ -1,0 +1,63 @@
+'use client';
+
+import { useEffect, useRef } from 'react';
+import type { StrategyLens } from '@/types/signalspec';
+import { STRATEGY_LENS_CONFIG, STRATEGY_LENS_ORDER } from '@/lib/constants';
+import { Kbd, SegmentedControl } from '@/components/ui';
+
+export interface StrategyLensSwitcherProps {
+  value: StrategyLens;
+  onChange: (lens: StrategyLens) => void;
+  /** Bind `1` / `2` / `3` to the three lenses (ignored while typing or a dialog is open). */
+  enableShortcuts?: boolean;
+  className?: string;
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+}
+
+export function StrategyLensSwitcher({ value, onChange, enableShortcuts = true, className }: StrategyLensSwitcherProps) {
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+
+  useEffect(() => {
+    if (!enableShortcuts) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey || isTypingTarget(event.target)) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const lens = STRATEGY_LENS_ORDER[Number(event.key) - 1];
+      if (lens) onChangeRef.current(lens);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [enableShortcuts]);
+
+  return (
+    <SegmentedControl
+      aria-label="Strategy lens"
+      size="sm"
+      className={className}
+      value={value}
+      onChange={onChange}
+      options={STRATEGY_LENS_ORDER.map((id, i) => {
+        const config = STRATEGY_LENS_CONFIG[id];
+        return {
+          value: id,
+          label: (
+            <>
+              <span>{config.label}</span>
+              <span className="font-mono text-2xs tabular-nums text-fg-subtle" title={config.description}>
+                α={config.effortExponent.toFixed(1)}
+              </span>
+              {enableShortcuts && <Kbd aria-hidden="true">{i + 1}</Kbd>}
+            </>
+          ),
+        };
+      })}
+    />
+  );
+}
