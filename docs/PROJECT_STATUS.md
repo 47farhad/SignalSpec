@@ -24,6 +24,9 @@ Built in 6 gated stages (0→5) by an orchestrating agent delegating to subagent
 - Live smoke test (passing): healthz, SSR of `/` and `/workspace/demo-dub`, demo API (24 signals / 4 clusters), workspace create with HttpOnly+Secure cookie, owner read 200, no-cookie read 403, local bridge 403 in prod.
 - IaC/CI: Terraform in `infra/terraform/` and GitHub Actions in `.github/workflows/` (`ci.yml`, `deploy.yml`, `terraform.yml`) with keyless Workload Identity Federation. `deploy.sh` stays as a manual fallback. See `DEPLOYMENT.md` §4b.
 
+- Vertex AI (paid option, test mode): provider `vertex` via ADC (`signalspec-runtime` has `roles/aiplatform.user`; env `GOOGLE_VERTEX_PROJECT`, `GOOGLE_VERTEX_LOCATION=us-central1`). Gated server-side by the mock entitlement cookie from `POST /api/billing/mock-checkout` (`GET /api/billing/entitlement`); see [`VERTEX_PAYMENT_PLAN.md`](VERTEX_PAYMENT_PLAN.md). Pending deploy: terraform apply (enables `aiplatform` / `billingbudgets` APIs, IAM, env) then image deploy.
+- Budget alert: `billingAccounts/01B848-8E32CB-2815E3/budgets/10829a81-6645-40ab-9386-9db0a8d211c3` ("signalspec-prod monthly budget", 10 USD/month, thresholds 50/90/100% + 100% forecast), created via `gcloud` (not Terraform; the CI deployer SA has no billing role).
+
 ### Decision that deviates from the plan
 The plan asked for HTTP/2 (`--use-http2`). Cloud Run's flag makes it speak cleartext h2c to the container, but Next's `server.js` is HTTP/1.1, which broke requests. The service uses **`--no-use-http2`**; Cloud Run still serves HTTP/2 to clients over TLS. `deploy.sh` and `DEPLOYMENT.md` reflect this.
 
@@ -33,7 +36,7 @@ The plan asked for HTTP/2 (`--use-http2`). Cloud Run's flag makes it speak clear
 2. **Path C (private repos)** needs a GitHub App (Contents + Metadata read-only, OAuth during install, expiring tokens, callback `https://<service>.run.app/api/auth/github/callback`) → secrets `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, added to `active_optional_secrets` + `github_app_slug` in `infra/terraform/terraform.tfvars`, plus the `NEXT_PUBLIC_GITHUB_APP_SLUG` GitHub repo variable; push to `main` so `terraform.yml` mounts the secrets and `deploy.yml` rebuilds (`./deploy.sh` remains a manual fallback).
 3. Optional: `DEMO_FALLBACK_GEMINI_KEY` + `DEMO_PASSCODE` for keyless reviewers (max 6 secrets total to stay free).
 4. Live (non-demo) LLM pipelines (`/api/repos/index`, `/api/signals/run`, `/api/clusters/[id]/solve`) are covered by unit tests with mocked providers; they have **not** been exercised end-to-end against real GitHub/LLM APIs.
-5. Future (deliberately disabled in UI): Cursor Cloud Agents, GitHub `@claude`/`@copilot` trigger, Linear Agent connectors; billing.
+5. Future (deliberately disabled in UI): Cursor Cloud Agents, GitHub `@claude`/`@copilot` trigger, Linear Agent connectors; real payment processing (only the mock Vertex checkout exists).
 
 ## Gotchas
 

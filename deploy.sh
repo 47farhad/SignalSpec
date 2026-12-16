@@ -70,6 +70,7 @@ gcloud services enable \
   firestore.googleapis.com \
   secretmanager.googleapis.com \
   cloudbuild.googleapis.com \
+  aiplatform.googleapis.com \
   --project="${PROJECT_ID}"
 
 # ------------------------------------------------------------------------------
@@ -194,6 +195,12 @@ gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --condition=None \
   --quiet >/dev/null
 
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${RUNTIME_SA}" \
+  --role="roles/aiplatform.user" \
+  --condition=None \
+  --quiet >/dev/null
+
 # ------------------------------------------------------------------------------
 # Step 5: Build & push container image (Cloud Build default or local Docker)
 # ------------------------------------------------------------------------------
@@ -241,7 +248,7 @@ fi
 # ------------------------------------------------------------------------------
 echo "==> [6/7] Deploying ${SERVICE_NAME} to Cloud Run..."
 SECRETS_CSV="$(IFS=,; echo "${SECRET_MOUNTS[*]}")"
-ENV_VARS="GOOGLE_CLOUD_PROJECT=${PROJECT_ID},NEXT_PUBLIC_GITHUB_APP_SLUG=${GITHUB_APP_SLUG},ENABLE_LOCAL_AGENT_BRIDGE=false"
+ENV_VARS="GOOGLE_CLOUD_PROJECT=${PROJECT_ID},NEXT_PUBLIC_GITHUB_APP_SLUG=${GITHUB_APP_SLUG},ENABLE_LOCAL_AGENT_BRIDGE=false,GOOGLE_VERTEX_PROJECT=${PROJECT_ID},GOOGLE_VERTEX_LOCATION=us-central1"
 if [[ -n "${APP_URL}" ]]; then
   ENV_VARS="${ENV_VARS},NEXT_PUBLIC_APP_URL=${APP_URL}"
 fi

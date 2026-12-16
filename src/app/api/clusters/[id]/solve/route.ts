@@ -30,6 +30,7 @@ import {
   type LLMExecutionContext,
   MissingLLMKeyError,
   resolveLLMExecutionContext,
+  VertexPaymentRequiredError,
 } from "@/lib/llm/structuredClient";
 import {
   createOAuthGitHubProvider,
@@ -357,6 +358,12 @@ export async function POST(
       return NextResponse.json(
         { error: err.message, code: err.code },
         { status: 401 },
+      );
+    }
+    if (err instanceof VertexPaymentRequiredError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: 402 },
       );
     }
     if (err instanceof DemoRateLimitExceededError) {

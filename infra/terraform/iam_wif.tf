@@ -15,6 +15,7 @@ locals {
     "roles/datastore.user",
     "roles/secretmanager.secretAccessor",
     "roles/logging.logWriter",
+    "roles/aiplatform.user",
   ]
 }
 

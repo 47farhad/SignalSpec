@@ -75,6 +75,31 @@ describe('useBYOKKeys', () => {
     expect(result.current.settings).toBeNull();
   });
 
+  it('saves keyless Vertex settings and sends only the provider header', () => {
+    const { result } = renderHook(() => useBYOKKeys());
+    let saved: ReturnType<typeof result.current.saveSettings> | undefined;
+    act(() => {
+      saved = result.current.saveSettings({
+        provider: 'vertex',
+        apiKey: 'AIzaSyShouldBeDropped1234567890123456789',
+        modelFast: 'gemini-2.5-flash-lite',
+        demoPasscode: 'letmein',
+      });
+    });
+
+    expect(saved).toEqual({ ok: true });
+    expect(JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) ?? '{}')).toMatchObject({
+      provider: 'vertex',
+      apiKey: '',
+    });
+    expect(window.sessionStorage.getItem(STORAGE_KEY)).not.toContain('AIza');
+    expect(result.current.hasActiveKey).toBe(true);
+    expect(result.current.buildLLMHeaders()).toEqual({
+      [LLM_HEADERS.PROVIDER]: 'vertex',
+      [LLM_HEADERS.MODEL_FAST]: 'gemini-2.5-flash-lite',
+    });
+  });
+
   it('rejects claude.ai consumer OAuth tokens', () => {
     const { result } = renderHook(() => useBYOKKeys());
     let saved: ReturnType<typeof result.current.saveSettings> | undefined;

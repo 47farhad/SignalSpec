@@ -37,6 +37,16 @@ resource "google_cloud_run_v2_service" "signalspec" {
       }
 
       env {
+        name  = "GOOGLE_VERTEX_PROJECT"
+        value = var.project_id
+      }
+
+      env {
+        name  = "GOOGLE_VERTEX_LOCATION"
+        value = var.vertex_location
+      }
+
+      env {
         name  = "NEXT_PUBLIC_GITHUB_APP_SLUG"
         value = var.github_app_slug
       }

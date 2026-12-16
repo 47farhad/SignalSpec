@@ -15,4 +15,5 @@ export {
   type SSEStreamError,
   type UseSSEStreamResult,
 } from './useSSEStream';
+export { useVertexEntitlement, type VertexCheckoutResult, type UseVertexEntitlementResult } from './useVertexEntitlement';
 export { useWorkspaceState, type UseWorkspaceStateResult } from './useWorkspaceState';

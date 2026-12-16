@@ -8,6 +8,12 @@ variable "region" {
   type        = string
 }
 
+variable "vertex_location" {
+  description = "Vertex AI region used for Gemini calls (independent of the Cloud Run region)."
+  type        = string
+  default     = "us-central1"
+}
+
 variable "service_name" {
   description = "Cloud Run service name."
   type        = string

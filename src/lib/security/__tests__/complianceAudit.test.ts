@@ -7,7 +7,8 @@
  *  2. Zero logging, persistence, or `localStorage` of secrets / BYOK / consumer OAuth / raw private code
  *  3. Strict private tenant cache isolation (`ownerGithubId`), lazy 24h anon expiry, 150 KB cap & Firestore `(default)` DB
  *  4. SSRF defense & cryptographic XML prompt-injection defense + Stage 0 35k token ceiling
- *  5. Exact deterministic engine math (Stages 1, 3, 4, 5), pure isomorphism & zero billing/paywalls
+ *  5. Exact deterministic engine math (Stages 1, 3, 4, 5), pure isomorphism, zero real payment processor/paywalls
+ *     & mock-checkout card data never persisted, logged, or echoed
  *  6. All 4 Local Agent Bridge guardrails (`/api/local-bridge/launch`)
  */
 
@@ -1101,7 +1102,7 @@ describe("Compliance Domain 5 — Exact Deterministic Math, Isomorphism & Zero B
     ]);
   });
 
-  it("proves `src/lib/engine/*.ts` has ZERO `node:*` imports and app has ZERO billing/Stripe/paywall code", async () => {
+  it("proves `src/lib/engine/*.ts` has ZERO `node:*` imports and app has ZERO real payment processor / Stripe / paywall code", async () => {
     const engineDir = path.join(SRC_ROOT, "lib", "engine");
     const engineFiles = await collectSourceFiles(engineDir, {
       excludeTests: true,
@@ -1139,6 +1140,47 @@ describe("Compliance Domain 5 — Exact Deterministic Math, Isomorphism & Zero B
     }
 
     expect(billingViolations).toEqual([]);
+  });
+
+  it("keeps the mock checkout stateless: no DB/console/localStorage imports and no card data in response or cookie", async () => {
+    const allFiles = await collectSourceFiles(SRC_ROOT, { excludeTests: true });
+    const checkoutFiles = allFiles.filter(
+      (f) =>
+        f.relPath.startsWith("app/api/billing/") ||
+        f.relPath.startsWith("lib/payments/"),
+    );
+    expect(checkoutFiles.length).toBeGreaterThanOrEqual(3);
+
+    for (const file of checkoutFiles) {
+      const code = stripComments(file.content);
+      expect(code, file.relPath).not.toMatch(
+        /from\s+["'](?:@\/lib\/db\/|@google-cloud\/firestore)/,
+      );
+      expect(code, file.relPath).not.toMatch(/\bconsole\./);
+      expect(code, file.relPath).not.toMatch(/\blocalStorage\b/);
+    }
+
+    const { POST: mockCheckoutPost } = await import(
+      "@/app/api/billing/mock-checkout/route"
+    );
+    const res = await mockCheckoutPost(
+      new NextRequest("http://127.0.0.1:3000/api/billing/mock-checkout", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          cardNumber: "4242 0042 4242 4242",
+          expiry: "12/99",
+          cvc: "737",
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    const serialized = `${setCookie}${await res.text()}`;
+    expect(setCookie).toContain(SESSION_COOKIES.VERTEX_ENTITLEMENT_COOKIE);
+    for (const secret of ["4242004242424242", "4242 0042", "12/99", "737"]) {
+      expect(serialized).not.toContain(secret);
+    }
   });
 });
 

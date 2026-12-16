@@ -31,7 +31,7 @@ export interface SSEProgressRailProps {
   error?: SSEStreamError | null;
   onCancel?: () => void;
   onRetry?: () => void;
-  /** Shown when `error.code === "MISSING_LLM_KEY"`. */
+  /** Shown when `error.code` is `"MISSING_LLM_KEY"` or `"VERTEX_PAYMENT_REQUIRED"`. */
   onConfigureKey?: () => void;
   /** Plays the skippable 2.5s Path A replay instead of live progress. */
   demoReplay?: boolean;
@@ -119,9 +119,9 @@ function LiveRail({
             <span className="font-mono text-xs tabular-nums text-rose-300">{error.code}</span>
             <p className="mt-1 text-xs leading-relaxed text-fg-muted">{error.message}</p>
             <div className="mt-2.5 flex gap-2">
-              {error.code === 'MISSING_LLM_KEY' && onConfigureKey && (
+              {(error.code === 'MISSING_LLM_KEY' || error.code === 'VERTEX_PAYMENT_REQUIRED') && onConfigureKey && (
                 <Button size="sm" variant="primary" onClick={onConfigureKey}>
-                  Configure BYOK Key
+                  {error.code === 'VERTEX_PAYMENT_REQUIRED' ? 'Unlock Vertex AI' : 'Configure BYOK Key'}
                 </Button>
               )}
               {error.retryable && onRetry && (

@@ -80,6 +80,7 @@ function codeFrom(json: unknown, status: number): string {
     if (typeof nested === 'object' && nested !== null && typeof nested.code === 'string') return nested.code;
   }
   if (status === 401) return 'MISSING_LLM_KEY';
+  if (status === 402) return 'VERTEX_PAYMENT_REQUIRED';
   if (status === 413) return 'PAYLOAD_TOO_LARGE';
   if (status === 429) return 'DEMO_RATE_LIMIT_EXCEEDED';
   return 'HTTP_ERROR';

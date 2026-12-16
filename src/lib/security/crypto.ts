@@ -19,6 +19,7 @@ import {
 import type {
   AnonSessionPayload,
   GitHubSessionPayload,
+  VertexEntitlementPayload,
 } from "@/types/signalspec";
 
 // ============================================================================
@@ -329,6 +330,69 @@ export function writeAnonSessionCookie(
   );
   res.cookies.set(
     SESSION_COOKIES.ANON_SESSION_COOKIE,
+    sealed,
+    buildCookieOptions(remainingSeconds),
+  );
+}
+
+export function createVertexEntitlementPayload(): VertexEntitlementPayload {
+  const now = Date.now();
+  return {
+    entitlementId: `ent_${crypto.randomBytes(16).toString("hex")}`,
+    plan: "vertex_mock",
+    issuedAt: now,
+    expiresAt: now + SESSION_COOKIES.VERTEX_ENTITLEMENT_TTL_MS,
+  };
+}
+
+function isValidVertexEntitlementPayload(
+  value: unknown,
+): value is VertexEntitlementPayload {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  return (
+    typeof obj.entitlementId === "string" &&
+    obj.entitlementId.length > 0 &&
+    obj.plan === "vertex_mock" &&
+    typeof obj.issuedAt === "number" &&
+    Number.isFinite(obj.issuedAt) &&
+    typeof obj.expiresAt === "number" &&
+    Number.isFinite(obj.expiresAt)
+  );
+}
+
+export function readVertexEntitlement(
+  req: NextRequest,
+): VertexEntitlementPayload | null {
+  const cookieVal = req.cookies.get(
+    SESSION_COOKIES.VERTEX_ENTITLEMENT_COOKIE,
+  )?.value;
+  if (!cookieVal) {
+    return null;
+  }
+  const decoded = decryptPayload<VertexEntitlementPayload>(cookieVal);
+  if (!isValidVertexEntitlementPayload(decoded)) {
+    return null;
+  }
+  if (Date.now() > decoded.expiresAt) {
+    return null;
+  }
+  return decoded;
+}
+
+export function writeVertexEntitlementCookie(
+  res: NextResponse,
+  payload: VertexEntitlementPayload,
+): void {
+  const sealed = encryptPayload(payload);
+  const remainingSeconds = Math.max(
+    0,
+    Math.floor((payload.expiresAt - Date.now()) / 1000),
+  );
+  res.cookies.set(
+    SESSION_COOKIES.VERTEX_ENTITLEMENT_COOKIE,
     sealed,
     buildCookieOptions(remainingSeconds),
   );

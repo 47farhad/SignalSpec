@@ -15,7 +15,7 @@ Read first: [`README.md`](README.md) (overview), [`docs/MASTER_PLAN.md`](docs/MA
 - No `git clone`, no `shell: true`, no `console.*`, no `localStorage`. BYOK keys only in `sessionStorage`; never accept `claude.ai` consumer OAuth tokens.
 - Private repo source is never persisted or logged; tenant-scoped Firestore paths (`users/{githubUserId}/...`).
 - Local Agent Bridge is dev-only with 4 guardrails; must stay disabled in production.
-- No billing/paywall code.
+- No real payment processors (no Stripe SDK / checkout sessions) and no paywall on BYOK providers. The only paid gate is the server-enforced **mock** Vertex AI entitlement (test card, encrypted cookie) — see `docs/VERTEX_PAYMENT_PLAN.md`. Card data is never persisted or logged.
 - Prioritization formula and lens table: MASTER_PLAN §6 Stage 3. UI rubric (restrained dark-zinc theme, semantic color only, mono for ids/paths/scores, `tabular-nums`): MASTER_PLAN §3.
 
 ## Conventions

@@ -333,13 +333,25 @@ export const DEFAULT_PROVIDER_MODELS: Readonly<
     fast: "gpt-4.1-mini",
     deep: "gpt-4.1",
   },
+  vertex: {
+    provider: "vertex",
+    label: "Vertex AI",
+    fast: "gemini-2.5-flash",
+    deep: "gemini-2.5-pro",
+  },
 } as const;
+
+/** Default Vertex AI region (Gemini 2.5 is served here; independent of the Cloud Run region). */
+export const VERTEX_DEFAULT_LOCATION = "us-central1";
 
 /** Encrypted HttpOnly cookie names and anonymous Path B workspace expiry duration. */
 export const SESSION_COOKIES = {
   GITHUB_SESSION_COOKIE: "signalspec_gh_session",
   ANON_SESSION_COOKIE: "signalspec_anon_session",
   GITHUB_OAUTH_STATE_COOKIE: "signalspec_gh_oauth_state",
+  VERTEX_ENTITLEMENT_COOKIE: "signalspec_vertex_entitlement",
+  /** 30-day lifetime of the mock Vertex AI entitlement. */
+  VERTEX_ENTITLEMENT_TTL_MS: 30 * 24 * 60 * 60 * 1000,
   /** 24-hour lazy expiry for unauthenticated Path B workspaces. */
   ANON_WORKSPACE_TTL_MS: 24 * 60 * 60 * 1000,
 } as const;

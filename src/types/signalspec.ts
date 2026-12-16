@@ -61,7 +61,7 @@ export type DecisionChoice = "A" | "B";
 export type RiskLevel = "low" | "medium" | "high";
 
 /** Supported BYOK LLM providers (Vercel AI SDK adapters). */
-export type LLMProviderId = "anthropic" | "google" | "openai";
+export type LLMProviderId = "anthropic" | "google" | "openai" | "vertex";
 
 /** Coarse architectural layer tag assigned to Stage 0 repository modules. */
 export type ModuleLayer =
@@ -701,6 +701,22 @@ export interface AnonSessionPayload {
   issuedAt: number;
   /** Unix epoch milliseconds when this anonymous session expires (24h TTL). */
   expiresAt: number;
+}
+
+/** Decrypted payload stored inside the AES-256-GCM encrypted mock Vertex AI entitlement cookie. */
+export interface VertexEntitlementPayload {
+  entitlementId: string;
+  plan: "vertex_mock";
+  /** Unix epoch milliseconds when issued. */
+  issuedAt: number;
+  /** Unix epoch milliseconds when the entitlement expires. */
+  expiresAt: number;
+}
+
+/** Response returned by `GET /api/billing/entitlement` and `POST /api/billing/mock-checkout`. */
+export interface VertexEntitlementStatus {
+  vertexEntitled: boolean;
+  expiresAt?: number;
 }
 
 /** Response returned by `GET /api/auth/me`. */

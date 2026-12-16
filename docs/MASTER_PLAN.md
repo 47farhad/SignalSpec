@@ -303,6 +303,9 @@ Keep every document well under Firestore's 1 MiB limit:
   - `GET /api/healthz` $\to$ `{ status: "ok", timestamp }`
   - `GET /api/auth/github/login` | `GET /api/auth/github/callback` | `POST /api/auth/github/logout` | `GET /api/auth/me`
   - `GET /api/repos/private-list`
+- **Billing (mock Vertex AI entitlement, test mode — no real processor):**
+  - `GET /api/billing/entitlement` $\to$ `{ vertexEntitled, expiresAt? }` | `POST /api/billing/mock-checkout` (`{ cardNumber, expiry, cvc }`; 400 `INVALID_PAYMENT_DETAILS`, 402 `CARD_DECLINED`, 200 sets the encrypted entitlement cookie)
+  - LLM routes return `402 VERTEX_PAYMENT_REQUIRED` for `X-LLM-Provider: vertex` without a valid entitlement. See `docs/VERTEX_PAYMENT_PLAN.md`.
 - **Workspace CRUD:**
   - `POST /api/workspaces` (creates workspace + sets `anonSessionId` cookie if unauthenticated)
   - `GET /api/workspaces/[id]` (verifies `ownerId` matches GitHub user or `anonSessionId`, or allows read-only access for Path A demo; rejects expired workspaces)
@@ -335,6 +338,8 @@ Keep active GCP Secret Manager secrets to **$\le 6$** ($0/mo free tier):
 | `NEXT_PUBLIC_APP_URL` | Cloud Run plain env var | Base URL (`https://signalspec-xxx.run.app` or `http://localhost:3000`) |
 | `NEXT_PUBLIC_GITHUB_APP_SLUG` | Cloud Run plain env var | GitHub App slug for install & "Manage Repos" links |
 | `GOOGLE_CLOUD_PROJECT` | Cloud Run plain env var | GCP Project ID (Firestore uses ADC automatically on Cloud Run) |
+| `GOOGLE_VERTEX_PROJECT` | Cloud Run plain env var | Vertex AI project (defaults to `GOOGLE_CLOUD_PROJECT`); auth via ADC |
+| `GOOGLE_VERTEX_LOCATION` | Cloud Run plain env var | Vertex AI region (default `us-central1`) |
 | `ENABLE_LOCAL_AGENT_BRIDGE` | Local `.env.local` ONLY | Must be `false`/unset in production |
 | `TARGET_REPO_DIR` | Local `.env.local` ONLY | Allowlisted local repo path for dev bridge |
 
