@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SegmentedControl, cn } from '@/components/ui';
+import { useInView } from './Motion';
 
 type Lens = 'growth' | 'retention' | 'quick';
 
@@ -22,21 +23,38 @@ const ROW = 56;
 
 /** Interactive vignette: switching the business goal re-ranks the same issues. */
 export function LensDemo() {
-  const [lens, setLens] = useState<Lens>('retention');
+  const ref = useRef<HTMLDivElement>(null);
+  const inView = useInView(ref, 0.6);
+  const [lens, setLens] = useState<Lens>('growth');
+  const [touched, setTouched] = useState(false);
   const ranked = [...ISSUES].sort((a, b) => b.score[lens] - a.score[lens]);
 
+  // Show the re-rank once on its own, unless the visitor gets there first.
+  useEffect(() => {
+    if (!inView || touched) return;
+    const timer = setTimeout(() => setLens('retention'), 1400);
+    return () => clearTimeout(timer);
+  }, [inView, touched]);
+
+  function choose(next: Lens) {
+    setTouched(true);
+    setLens(next);
+  }
+
   return (
-    <div className="rounded-paper bg-surface p-4 shadow-raised sm:p-5">
-      <SegmentedControl options={LENSES} value={lens} onChange={setLens} aria-label="What matters most right now" />
+    <div ref={ref} className="rounded-paper bg-surface p-4 shadow-raised sm:p-5">
+      <SegmentedControl options={LENSES} value={lens} onChange={choose} aria-label="What matters most right now" />
+      {/* Rows keep DOM order and slide by transform, so the move animates. */}
       <ol className="relative mt-4" style={{ height: ROW * ISSUES.length }}>
-        {ranked.map((issue, rank) => {
+        {ISSUES.map((issue) => {
+          const rank = ranked.indexOf(issue);
           const score = issue.score[lens];
           return (
             <li
               key={issue.title}
               style={{ transform: `translateY(${rank * ROW}px)`, height: ROW }}
               className={cn(
-                'absolute inset-x-0 top-0 flex items-center gap-3 border-line transition-transform duration-500 ease-snappy',
+                'absolute inset-x-0 top-0 flex items-center gap-3 border-line transition-transform duration-700 ease-snappy',
                 rank > 0 && 'border-t',
               )}
             >
@@ -46,7 +64,7 @@ export function LensDemo() {
                 <p className="text-meta text-fg-subtle">{issue.asks} customers asked</p>
               </div>
               <div className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-surface-hover sm:block">
-                <div className="h-full rounded-full bg-info-solid transition-[width] duration-500 ease-snappy" style={{ width: `${score}%` }} />
+                <div className="h-full rounded-full bg-info-solid transition-[width] duration-700 ease-snappy" style={{ width: inView ? `${score}%` : 0 }} />
               </div>
               <span className="w-7 text-right font-mono text-[13px] tabular-nums text-fg">{score}</span>
             </li>

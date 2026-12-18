@@ -73,6 +73,13 @@
   }
 }
 
+/* Landing in-page nav glides instead of jumping. */
+@media (prefers-reduced-motion: no-preference) {
+  html:has(.landing) {
+    scroll-behavior: smooth;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -1,14 +1,39 @@
-import { Suspense, type ReactNode } from 'react';
+import { Suspense, type CSSProperties, type ReactNode } from 'react';
+import { Geist, Instrument_Serif } from 'next/font/google';
 import Link from 'next/link';
 import { ArrowRight, Check, EyeOff, KeyRound, Lock } from 'lucide-react';
 import { HeroActions } from '@/components/landing/HeroActions';
 import { HeroVisual } from '@/components/landing/HeroVisual';
 import { LandingHeader, SignalSpecMark } from '@/components/landing/LandingHeader';
 import { LensDemo } from '@/components/landing/LensDemo';
+import { CountUp, InView } from '@/components/landing/Motion';
 import { buttonClasses, cn } from '@/components/ui';
 
+// Landing-only type: Geist for UI and body, Instrument Serif for headlines. The app keeps Inter + Newsreader.
+const sans = Geist({ subsets: ['latin'], variable: '--font-sans', display: 'swap' });
+const headline = Instrument_Serif({ subsets: ['latin'], weight: '400', variable: '--font-headline', display: 'swap' });
+
 const DEMO_HREF = '/projects/demo-dub?entry=demo';
-const h2 = 'text-balance font-display text-[34px] font-medium leading-[1.06] tracking-[-0.02em] text-fg sm:text-[46px]';
+const h2 = 'text-balance font-headline text-[42px] leading-[1] tracking-[-0.015em] text-fg sm:text-[60px]';
+
+/** Scroll reveal inside an `<InView>`: rises and sharpens once the section is on screen. */
+const reveal =
+  'opacity-0 translate-y-5 blur-[6px] transition-[opacity,transform,filter] duration-[900ms] ease-snappy group-data-[inview=true]/iv:translate-y-0 group-data-[inview=true]/iv:opacity-100 group-data-[inview=true]/iv:blur-0';
+const wait = (ms: number): CSSProperties => ({ transitionDelay: `${ms}ms` });
+
+/** Splits a headline into words that arrive one after another (on load, or on scroll with `inView`). */
+function Words({ text, inView, start = 0 }: { text: string; inView?: boolean; start?: number }) {
+  return text.split(' ').map((word, i) => (
+    <span key={i}>
+      <span
+        style={inView ? wait(start + i * 70) : { animationDelay: `${start + i * 70}ms` }}
+        className={cn('inline-block', inView ? reveal : 'animate-word')}
+      >
+        {word}
+      </span>{' '}
+    </span>
+  ));
+}
 
 const TOOLS = ['GitHub', 'Claude Code', 'Cursor', 'Anthropic', 'OpenAI', 'Gemini'] as const;
 
@@ -39,37 +64,45 @@ const PROMISES = [
 
 function Benefit({ title, body, children, flip }: { title: string; body: string; children: ReactNode; flip?: boolean }) {
   return (
-    <div className="grid items-center gap-8 lg:grid-cols-2 lg:gap-16">
-      <div className={cn('max-w-md', flip && 'lg:order-2')}>
-        <h3 className="text-balance font-display text-[26px] font-medium leading-tight tracking-[-0.015em] text-fg sm:text-[30px]">
-          {title}
-        </h3>
+    <InView className="grid items-center gap-8 lg:grid-cols-2 lg:gap-16">
+      <div className={cn('max-w-md', reveal, flip && 'lg:order-2')}>
+        <h3 className="text-balance font-headline text-[34px] leading-[1.05] tracking-[-0.01em] text-fg sm:text-[44px]">{title}</h3>
         <p className="mt-4 text-[16px] leading-7 text-fg-muted">{body}</p>
       </div>
-      <div className={cn('rounded-[20px] bg-surface-sunken p-4 sm:p-8', flip && 'lg:order-1')}>{children}</div>
-    </div>
+      <div style={wait(150)} className={cn('rounded-[20px] bg-surface-sunken p-4 sm:p-8', reveal, flip && 'lg:order-1')}>
+        {children}
+      </div>
+    </InView>
   );
 }
 
 function ClusterVignette() {
   const quotes = [
-    'I export to a spreadsheet just to see countries.',
-    'Can we break analytics down by region?',
-    'Country filter please!!',
+    { text: 'I export to a spreadsheet just to see countries.', from: '-translate-x-10 -rotate-3', at: '' },
+    { text: 'Can we break analytics down by region?', from: 'translate-x-12 rotate-2', at: 'ml-4' },
+    { text: 'Country filter please!!', from: '-translate-x-6 rotate-[4deg]', at: 'ml-8' },
   ];
+  const settle =
+    'opacity-0 transition-[opacity,transform] duration-[900ms] ease-snappy group-data-[inview=true]/iv:translate-x-0 group-data-[inview=true]/iv:rotate-0 group-data-[inview=true]/iv:opacity-100';
   return (
     <div className="rounded-paper bg-surface p-5 shadow-raised">
       <ul className="flex flex-col gap-2">
         {quotes.map((q, i) => (
-          <li key={q} className={cn('quote rounded-md border border-line px-3 py-2 text-[14px]', i === 1 && 'ml-4', i === 2 && 'ml-8')}>
-            “{q}”
+          <li key={q.text} style={wait(300 + i * 140)} className={cn('quote rounded-md border border-line px-3 py-2 text-[14px]', q.at, q.from, settle)}>
+            “{q.text}”
           </li>
         ))}
       </ul>
       <div className="mt-4 flex items-center justify-between gap-3 border-t border-line pt-4">
         <p className="text-[13px] font-medium text-fg">Filter analytics by country</p>
-        <p className="rounded-full bg-info-bg px-2.5 py-0.5 text-meta text-info">
-          <span className="font-mono tabular-nums">14</span> customers
+        <p
+          style={wait(800)}
+          className="scale-90 rounded-full bg-info-bg px-2.5 py-0.5 text-meta text-info opacity-0 transition-[opacity,transform] duration-500 ease-snappy group-data-[inview=true]/iv:scale-100 group-data-[inview=true]/iv:opacity-100"
+        >
+          <span className="font-mono tabular-nums">
+            <CountUp to={14} delay={900} duration={900} />
+          </span>{' '}
+          customers
         </p>
       </div>
     </div>
@@ -84,7 +117,16 @@ function OptionsVignette() {
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       {options.map((o) => (
-        <div key={o.name} className={cn('rounded-paper bg-surface p-4', o.pick ? 'shadow-overlay ring-1 ring-info-line' : 'shadow-paper')}>
+        <div
+          key={o.name}
+          style={wait(600)}
+          className={cn(
+            'rounded-paper bg-surface p-4 shadow-paper transition-[transform,box-shadow,opacity] duration-700 ease-snappy',
+            o.pick
+              ? 'ring-1 ring-transparent group-data-[inview=true]/iv:-translate-y-2 group-data-[inview=true]/iv:shadow-overlay group-data-[inview=true]/iv:ring-info-line'
+              : 'group-data-[inview=true]/iv:opacity-60',
+          )}
+        >
           <p className={cn('text-meta', o.pick ? 'text-info' : 'text-fg-subtle')}>{o.pick ? 'Recommended' : 'Alternative'}</p>
           <p className="mt-1 text-[13px] font-medium leading-5 text-fg">{o.name}</p>
           <dl className="mt-4 grid grid-cols-2 gap-2 text-meta">
@@ -98,7 +140,10 @@ function OptionsVignette() {
             </div>
           </dl>
           {o.pick && (
-            <p className="mt-4 flex items-center gap-1.5 text-meta text-success">
+            <p
+              style={wait(1100)}
+              className="mt-4 flex items-center gap-1.5 text-meta text-success opacity-0 transition-opacity duration-500 group-data-[inview=true]/iv:opacity-100"
+            >
               <Check className="size-3.5" aria-hidden="true" />
               All file paths checked against your repo
             </p>
@@ -111,21 +156,21 @@ function OptionsVignette() {
 
 export default function HomePage() {
   return (
-    <>
+    <div className={cn(sans.variable, headline.variable, 'landing font-sans')}>
       <LandingHeader />
       <main>
         <section aria-labelledby="hero-title" className="mx-auto max-w-6xl px-5 pt-16 sm:pt-24">
           <h1
             id="hero-title"
-            className="max-w-4xl text-balance font-display text-[44px] font-medium leading-[1.02] tracking-[-0.025em] text-fg sm:text-[64px] lg:text-[76px]"
+            className="max-w-5xl text-balance font-headline text-[54px] leading-[0.95] tracking-[-0.02em] text-fg sm:text-[84px] lg:text-[104px]"
           >
-            Build what your customers keep asking for.
+            <Words text="Build what your customers keep asking for." />
           </h1>
-          <p className="mt-6 max-w-xl text-pretty text-[17px] leading-7 text-fg-muted">
+          <p style={{ animationDelay: '450ms' }} className="mt-7 max-w-xl animate-rise text-pretty text-[17px] leading-7 text-fg-muted">
             SignalSpec reads your customer feedback alongside your code, tells you which problem to solve next, and writes the
             spec your coding agent needs to ship it.
           </p>
-          <div className="mt-9">
+          <div style={{ animationDelay: '600ms' }} className="mt-9 animate-rise">
             <Suspense>
               <HeroActions />
             </Suspense>
@@ -135,29 +180,40 @@ export default function HomePage() {
           </div>
           <div className="mt-10 flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-10">
             <p className="shrink-0 text-[13px] text-fg-subtle">Works with the tools you already use</p>
-            <ul className="flex flex-wrap gap-x-8 gap-y-2">
-              {TOOLS.map((tool) => (
-                <li key={tool} className="text-[15px] font-semibold tracking-tight text-fg-faint">
-                  {tool}
-                </li>
-              ))}
-            </ul>
+            <div className="min-w-0 flex-1 overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_12%,black_88%,transparent)]">
+              <ul className="flex w-max animate-marquee hover:[animation-play-state:paused]">
+                {[...TOOLS, ...TOOLS].map((tool, i) => (
+                  <li key={i} aria-hidden={i >= TOOLS.length} className="pr-12 text-[16px] font-semibold tracking-tight text-fg-faint">
+                    {tool}
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
         </section>
 
         <section id="how" aria-labelledby="how-title" className="mx-auto mt-32 max-w-6xl scroll-mt-20 px-5 sm:mt-40">
-          <h2 id="how-title" className={cn(h2, 'max-w-2xl')}>
-            From a pile of feedback to a pull request in an afternoon.
-          </h2>
-          <ol className="mt-12 grid gap-10 sm:grid-cols-3 sm:gap-8">
-            {STEPS.map((step, i) => (
-              <li key={step.title} className="border-t border-line-strong pt-5">
-                <span className="font-mono text-meta tabular-nums text-fg-subtle">{i + 1}</span>
-                <h3 className="mt-3 text-[17px] font-semibold tracking-tight text-fg">{step.title}</h3>
-                <p className="mt-2 text-[15px] leading-6 text-fg-muted">{step.body}</p>
-              </li>
-            ))}
-          </ol>
+          <InView>
+            <h2 id="how-title" className={cn(h2, 'max-w-3xl')}>
+              <Words inView text="From a pile of feedback to a pull request in an afternoon." />
+            </h2>
+            <ol className="mt-14 grid gap-10 sm:grid-cols-3 sm:gap-8">
+              {STEPS.map((step, i) => (
+                <li key={step.title} className="relative pt-5">
+                  <span
+                    aria-hidden="true"
+                    style={wait(500 + i * 250)}
+                    className="absolute inset-x-0 top-0 h-px origin-left scale-x-0 bg-fg/25 transition-transform duration-[1200ms] ease-snappy group-data-[inview=true]/iv:scale-x-100"
+                  />
+                  <div style={wait(700 + i * 250)} className={reveal}>
+                    <span className="font-mono text-meta tabular-nums text-fg-subtle">{i + 1}</span>
+                    <h3 className="mt-3 text-[17px] font-semibold tracking-tight text-fg">{step.title}</h3>
+                    <p className="mt-2 text-[15px] leading-6 text-fg-muted">{step.body}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </InView>
         </section>
 
         <section id="why" aria-label="Why SignalSpec" className="mx-auto mt-32 flex max-w-6xl scroll-mt-20 flex-col gap-24 px-5 sm:mt-40 sm:gap-32">
@@ -183,36 +239,46 @@ export default function HomePage() {
         </section>
 
         <section id="privacy" aria-labelledby="privacy-title" className="mx-auto mt-32 max-w-6xl scroll-mt-20 px-5 sm:mt-40">
+          <InView>
           <h2 id="privacy-title" className={h2}>
-            Your code stays yours.
+            <Words inView text="Your code stays yours." />
           </h2>
           <ul className="mt-12 grid gap-10 sm:grid-cols-3 sm:gap-8">
-            {PROMISES.map(({ icon: Icon, title, body }) => (
-              <li key={title}>
+            {PROMISES.map(({ icon: Icon, title, body }, i) => (
+              <li key={title} style={wait(400 + i * 150)} className={reveal}>
                 <Icon className="size-5 text-fg" aria-hidden="true" />
                 <h3 className="mt-4 text-[17px] font-semibold tracking-tight text-fg">{title}</h3>
                 <p className="mt-2 text-[15px] leading-6 text-fg-muted">{body}</p>
               </li>
             ))}
           </ul>
+          </InView>
         </section>
 
         <section aria-labelledby="cta-title" className="mx-auto mt-32 max-w-6xl px-5 pb-24 sm:mt-40">
-          <div className="rounded-[24px] bg-fg px-6 py-14 sm:px-14 sm:py-20">
+          <InView className="relative isolate overflow-hidden rounded-[24px] bg-fg px-6 py-16 sm:px-14 sm:py-24">
+            <div aria-hidden="true" className="absolute -right-32 -top-40 -z-10 size-[520px] animate-drift rounded-full bg-info-solid/35 blur-[90px]" />
+            <div
+              aria-hidden="true"
+              style={{ animationDelay: '-8s' }}
+              className="absolute -bottom-48 left-1/4 -z-10 size-[420px] animate-drift rounded-full bg-success-solid/20 blur-[90px]"
+            />
             <h2
               id="cta-title"
-              className="max-w-2xl text-balance font-display text-[34px] font-medium leading-[1.06] tracking-[-0.02em] text-white sm:text-[52px]"
+              className="max-w-3xl text-balance font-headline text-[44px] leading-[1] tracking-[-0.015em] text-white sm:text-[72px]"
             >
-              Stop guessing what to build next.
+              <Words inView text="Stop guessing what to build next." />
             </h2>
-            <p className="mt-5 max-w-lg text-[16px] leading-7 text-white/70">
+            <p style={wait(500)} className={cn('mt-6 max-w-lg text-[16px] leading-7 text-white/70', reveal)}>
               Walk through a real open-source codebase with real feedback already loaded. No sign-up, no API key.
             </p>
-            <Link href={DEMO_HREF} className={cn(buttonClasses('secondary', 'lg'), 'mt-8 focus-visible:ring-offset-fg')}>
-              Explore the demo project
-              <ArrowRight className="size-4" aria-hidden="true" />
-            </Link>
-          </div>
+            <div style={wait(650)} className={cn('mt-9', reveal)}>
+              <Link href={DEMO_HREF} className={cn(buttonClasses('secondary', 'lg'), 'group focus-visible:ring-offset-fg')}>
+                Explore the demo project
+                <ArrowRight className="size-4 transition-transform duration-300 ease-snappy group-hover:translate-x-1" aria-hidden="true" />
+              </Link>
+            </div>
+          </InView>
         </section>
       </main>
       <footer className="border-t border-line">
@@ -224,6 +290,6 @@ export default function HomePage() {
           <span>For small teams building with AI coding agents.</span>
         </div>
       </footer>
-    </>
+    </div>
   );
 }

@@ -31,6 +31,8 @@ const config: Config = {
       fontFamily: {
         sans: ['var(--font-sans)', 'ui-sans-serif', 'system-ui', 'sans-serif'],
         display: ['var(--font-display)', 'ui-serif', 'Georgia', 'serif'],
+        // Landing page only (fonts loaded in app/page.tsx): editorial headlines.
+        headline: ['var(--font-headline)', 'ui-serif', 'Georgia', 'serif'],
         mono: ['var(--font-mono)', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
       },
       fontSize: {
@@ -77,6 +79,18 @@ const config: Config = {
         // Landing hero: one orchestrated load sequence (slips rise, phrases get marked, issue + spec follow).
         rise: { from: { opacity: '0', transform: 'translateY(12px)' }, to: { opacity: '1', transform: 'translateY(0)' } },
         mark: { from: { backgroundSize: '0% 100%' }, to: { backgroundSize: '100% 100%' } },
+        word: {
+          from: { opacity: '0', filter: 'blur(10px)', transform: 'translateY(0.35em)' },
+          to: { opacity: '1', filter: 'blur(0)', transform: 'translateY(0)' },
+        },
+        grow: { from: { transform: 'scaleX(0)' }, to: { transform: 'scaleX(1)' } },
+        float: { '0%, 100%': { transform: 'translateY(0)' }, '50%': { transform: 'translateY(-5px)' } },
+        flow: { to: { strokeDashoffset: '-14' } },
+        marquee: { to: { transform: 'translateX(-50%)' } },
+        drift: {
+          '0%': { transform: 'translate(0, 0) scale(1)' },
+          '100%': { transform: 'translate(-30%, 25%) scale(1.25)' },
+        },
       },
       animation: {
         'fade-in': 'fade-in 160ms ease-out',
@@ -88,6 +102,12 @@ const config: Config = {
         'progress-indeterminate': 'progress-indeterminate 1.2s ease-in-out infinite',
         rise: 'rise 700ms cubic-bezier(0.2, 0.8, 0.2, 1) both',
         mark: 'mark 600ms ease-out both',
+        word: 'word 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both',
+        grow: 'grow 1100ms cubic-bezier(0.2, 0.8, 0.2, 1) both',
+        float: 'float 6s ease-in-out infinite',
+        flow: 'flow 0.9s linear infinite',
+        marquee: 'marquee 36s linear infinite',
+        drift: 'drift 16s ease-in-out infinite alternate',
       },
     },
   },
