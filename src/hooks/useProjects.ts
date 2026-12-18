@@ -2,6 +2,7 @@
 
 import { createContext, useContext } from 'react';
 import type { AuthMeResponse, ProjectListItem, ProjectRepoRef } from '@/types/signalspec';
+import type { UseProcessingModeResult } from './useAccountKey';
 import type { UseSSEStreamResult } from './useSSEStream';
 
 /** Per-repo index state. `indexed` / `not_indexed` derive from `repoSnapshotPath`; the rest from the client SSE queue. */
@@ -15,6 +16,11 @@ export interface RepoIndexRun {
 export type ProjectsAuth = { status: 'loading' } | { status: 'ready'; me: AuthMeResponse } | { status: 'unavailable' };
 
 export type ProjectsList = { status: 'loading' | 'error'; items: ProjectListItem[]; error?: string } | { status: 'ready'; items: ProjectListItem[] };
+
+export interface UnseenProjectState {
+  hasUnseen: boolean;
+  lastProcessedAt: string | null;
+}
 
 export interface ProjectsContextValue {
   auth: ProjectsAuth;
@@ -31,6 +37,14 @@ export interface ProjectsContextValue {
   indexStream: UseSSEStreamResult;
   activeIndexKey: string | null;
   hasCredentials: boolean;
+  /** Shared account-key + Vertex entitlement state for sidebar and shell consumers. */
+  processing: UseProcessingModeResult;
+  /** Projects with a local interactive run or observed processing/rebuilding state. */
+  processingProjects: Record<string, boolean>;
+  setProjectProcessing: (projectId: string, active: boolean) => void;
+  /** Exact unseen-change state reported by an opened project's `SinceLastVisitBar`. */
+  unseenByProject: Record<string, UnseenProjectState>;
+  setProjectUnseen: (projectId: string, hasUnseen: boolean, lastProcessedAt: string | null) => void;
   /** RepoGraph drawer request raised by sidebar repo rows; rendered by the open project (it owns the graphs). */
   repoGraphTarget: { projectId: string; repoFullName: string } | null;
   openRepoGraph: (projectId: string, repoFullName: string) => void;

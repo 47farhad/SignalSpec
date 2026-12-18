@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { resolveInteractiveLLMContext } from "@/lib/ingest/helpers";
 import { SOLVER_VERSION, STAGE_4_LIMITS } from "@/lib/constants";
 import {
   computeClusterFingerprint,
@@ -32,7 +33,6 @@ import {
   generateStructuredObject,
   type LLMExecutionContext,
   MissingLLMKeyError,
-  resolveLLMExecutionContext,
   VertexPaymentRequiredError,
 } from "@/lib/llm/structuredClient";
 import {
@@ -525,7 +525,7 @@ export async function POST(
   // 3. Pre-flight LLM credentials check
   let llmCtx: LLMExecutionContext;
   try {
-    llmCtx = await resolveLLMExecutionContext(req);
+    ({ ctx: llmCtx } = await resolveInteractiveLLMContext(req, ghSession?.githubUserId));
   } catch (err) {
     if (err instanceof ForbiddenConsumerOAuthTokenError) {
       return NextResponse.json(

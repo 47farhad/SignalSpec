@@ -21,6 +21,7 @@ import type { NextRequest } from "next/server";
 import type { z } from "zod";
 import {
   DEFAULT_PROVIDER_MODELS,
+  LLM_CALL_TIMEOUT_MS,
   LLM_HEADERS,
   VERTEX_DEFAULT_LOCATION,
 } from "@/lib/constants";
@@ -288,6 +289,21 @@ function createLanguageModel(
 }
 
 /**
+ * Gemini 3.x loops or degrades below its default temperature of 1.0 (Google guidance); a
+ * temperature-0 call ran to ~63k output tokens in 263 s. Never lower it for those models.
+ */
+function resolveTemperature(
+  ctx: LLMExecutionContext,
+  tier: LLMModelTier,
+  requested: number,
+): number {
+  const modelId = tier === "fast" ? ctx.modelFast : ctx.modelDeep;
+  const isGemini3 =
+    (ctx.provider === "vertex" || ctx.provider === "google") && /^gemini-3/i.test(modelId);
+  return isGemini3 ? 1 : requested;
+}
+
+/**
  * Scrubs both regex-recognized secret patterns AND the literal active BYOK /
  * fallback keys (even synthetic non-standard strings) from error text.
  */
@@ -366,11 +382,13 @@ export interface GenerateStructuredObjectParams<T> {
   maxRetries?: number;
   stage?: string;
   abortSignal?: AbortSignal;
+  /** Per-attempt provider timeout (defaults to `LLM_CALL_TIMEOUT_MS`). */
+  timeoutMs?: number;
   runner?: StructuredGeneratorFn;
 }
 
 export type StructuredGeneratorFn = <T>(
-  params: Omit<GenerateStructuredObjectParams<T>, "runner">,
+  params: Omit<GenerateStructuredObjectParams<T>, "runner" | "timeoutMs">,
 ) => Promise<T>;
 
 let mockStructuredGeneratorForTests: StructuredGeneratorFn | null = null;
@@ -393,7 +411,8 @@ export function setMockStructuredGeneratorForTests(
 export async function generateStructuredObject<T>(
   params: GenerateStructuredObjectParams<T>,
 ): Promise<T> {
-  const temperature = params.temperature ?? 0;
+  const temperature = resolveTemperature(params.ctx, params.tier, params.temperature ?? 0);
+  const timeoutMs = params.timeoutMs ?? LLM_CALL_TIMEOUT_MS;
   const maxRetries = Math.max(0, params.maxRetries ?? 1);
   const activeRunner = params.runner ?? mockStructuredGeneratorForTests;
 
@@ -407,6 +426,7 @@ export async function generateStructuredObject<T>(
         retryable: false,
       });
     }
+    let timeoutSignal: AbortSignal | undefined;
     try {
       if (activeRunner) {
         const result = await activeRunner<T>({
@@ -424,7 +444,8 @@ export async function generateStructuredObject<T>(
       }
 
       const model = createLanguageModel(params.ctx, params.tier);
-      const { object } = await generateObject({
+      timeoutSignal = AbortSignal.timeout(timeoutMs);
+      const { object, finishReason } = await generateObject({
         model,
         schema: params.schema,
         system: params.system,
@@ -432,12 +453,25 @@ export async function generateStructuredObject<T>(
         temperature,
         // Handle retries explicitly so we redact and classify uniformly.
         maxRetries: 0,
-        ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
+        abortSignal: params.abortSignal
+          ? AbortSignal.any([params.abortSignal, timeoutSignal])
+          : timeoutSignal,
       });
+
+      // A max-token cutoff can still parse (e.g. `{"signals":[]}` + runaway whitespace): never trust it.
+      if (finishReason === "length") {
+        throw new LLMExecutionError(
+          "LLM output hit the token limit before completing; result discarded.",
+          { status: 502, code: "LLM_OUTPUT_TRUNCATED", retryable: false },
+        );
+      }
 
       return object;
     } catch (err) {
       lastError = err;
+      if (err instanceof LLMExecutionError && err.code === "LLM_OUTPUT_TRUNCATED") {
+        throw err;
+      }
       if (params.abortSignal?.aborted) {
         const rawMsg =
           err instanceof Error ? err.message : String(err ?? "LLM request aborted.");
@@ -446,6 +480,12 @@ export async function generateStructuredObject<T>(
           code: "LLM_ABORTED",
           retryable: false,
         });
+      }
+      if (timeoutSignal?.aborted) {
+        throw new LLMExecutionError(
+          `LLM request timed out after ${Math.round(timeoutMs / 1000)} s.`,
+          { status: 504, code: "LLM_TIMEOUT", retryable: false },
+        );
       }
       const classification = classifyProviderError(err);
 

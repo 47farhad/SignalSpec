@@ -14,7 +14,7 @@ import type {
   StoreFeedbackResponse,
 } from '@/types/signalspec';
 import { BACKGROUND_PROCESS_INTERVAL_MIN, DEMO_WORKSPACE_ID } from '@/lib/constants';
-import { useProcessingMode } from '@/hooks/useAccountKey';
+import { buildFallbackLLMHeaders, hasInteractiveModel, useProcessingMode } from '@/hooks/useAccountKey';
 import { useBYOKKeys } from '@/hooks/useBYOKKeys';
 import { useFeedbackInbox } from '@/hooks/useFeedbackInbox';
 import { useSSEStream } from '@/hooks/useSSEStream';
@@ -31,6 +31,7 @@ import { findByRepo, repoKey, splitRepoPath } from '@/components/projects/RepoCh
 import { SSEProgressRail } from './SSEProgressRail';
 import { FeedbackIngestionPanel, type FeedbackSubmission } from './FeedbackIngestionPanel';
 import { OpportunityQueuePane } from './OpportunityQueuePane';
+import { hasSinceLastVisitChanges } from './SinceLastVisitBar';
 import { SolutionOptionsComparison } from './SolutionOptionsComparison';
 import { InteractiveSpecCompiler } from './InteractiveSpecCompiler';
 
@@ -120,13 +121,22 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
   const { issueId } = useParams<{ issueId?: string }>();
   const entryMode = useSearchParams().get('entry');
   const projects = useProjects();
-  const ws = useWorkspaceState(projectId, initialData, issueId ?? null);
+  const auth = projects?.auth;
+  const canFetchPrivate = projectId !== DEMO_WORKSPACE_ID && (!auth || (auth.status === 'ready' && auth.me.authenticated));
+  const ws = useWorkspaceState(projectId, initialData, issueId ?? null, canFetchPrivate);
   const { workspace, latestRun, selectedCluster, compiledSpec, refreshWorkspace, pollBackground, setSignalRun, upsertSolutionSet } = ws;
   const byok = useBYOKKeys();
-  const hasCredentials = byok.hasActiveKey || byok.hasPasscode;
-  const processing = useProcessingMode(projectId !== DEMO_WORKSPACE_ID);
-  // Interactive runs use the session key first, then the saved key / Vertex AI server-side.
-  const canProcess = hasCredentials || processing.mode !== 'none';
+  const processing = useProcessingMode(canFetchPrivate);
+  const modelInput = {
+    hasSessionKey: byok.hasActiveKey,
+    hasPasscode: byok.hasPasscode,
+    credential: processing.credential,
+    vertexEntitled: processing.vertexEntitled,
+  };
+  // Interactive runs use session key → healthy saved key → Vertex entitlement (account or cookie).
+  const canProcess = hasInteractiveModel(modelInput);
+  const fallbackHeadersRef = useRef<Record<string, string>>({});
+  fallbackHeadersRef.current = buildFallbackLLMHeaders(modelInput);
 
   const feedbackStream = useSSEStream();
   const solveStream = useSSEStream();
@@ -147,7 +157,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
   }, [runToast]);
 
   const isDemo = workspace?.ownerType === 'demo';
-  const feedbackInbox = useFeedbackInbox(projectId, isDemo);
+  const feedbackInbox = useFeedbackInbox(projectId, isDemo || !canFetchPrivate);
   const selectIssue = useCallback(
     (id: string) => router.push(`/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}`),
     [router, projectId],
@@ -205,11 +215,12 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
   // ---- Feedback: store, process now, rebuild --------------------------------
 
   const lastSubmissionRef = useRef<FeedbackSubmission | null>(null);
-  /** 409 = another run holds the project lease: say so and refresh the status instead of retrying. */
+  /** Any run error refreshes the background status (e.g. retrying after RUN_TIMEOUT); 409 = another run holds the lease. */
   const onRunError = useCallback(
     (error: { code: string; status?: number }) => {
-      if (error.status !== 409 && error.code !== 'PROCESSING_IN_PROGRESS') return;
-      setRunToast('Already processing. New issues appear when it finishes.');
+      if (error.status === 409 || error.code === 'PROCESSING_IN_PROGRESS') {
+        setRunToast('Already processing. New issues appear when it finishes.');
+      }
       void pollBackground();
     },
     [pollBackground],
@@ -221,6 +232,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
       setActivityKind('process');
       const body: RunSignalsRequest = { workspaceId: projectId, ...submission };
       void runFeedbackStream('/api/signals/run', body, {
+        headers: fallbackHeadersRef.current,
         onStageComplete: (stage, payload) => {
           if (stage === 'stage_2') setSignalRun((payload as SignalRunDoc | null) ?? null);
         },
@@ -282,6 +294,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
     setActivityKind('rebuild');
     let issueCount = 0;
     void runFeedbackStream(`/api/projects/${encodeURIComponent(projectId)}/rebuild`, undefined, {
+      headers: fallbackHeadersRef.current,
       onStageComplete: (stage, payload) => {
         if (stage !== 'rebuild') return;
         const run = (payload as SignalRunDoc | null) ?? null;
@@ -321,6 +334,22 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
   }, [isDemo, ws.status, visitUrl, syncListedVisit]);
 
   const sinceLastVisit = ws.sinceLastVisit && ws.sinceLastVisit.since !== dismissedSince ? ws.sinceLastVisit : null;
+  const setProjectProcessing = projects?.setProjectProcessing;
+  const setProjectUnseen = projects?.setProjectUnseen;
+  const isProjectProcessing =
+    !isDemo && (feedbackStream.isStreaming || ws.background?.state === 'processing' || ws.background?.state === 'rebuilding');
+  useEffect(() => {
+    if (!setProjectProcessing) return;
+    setProjectProcessing(projectId, isProjectProcessing);
+    return () => setProjectProcessing(projectId, false);
+  }, [setProjectProcessing, projectId, isProjectProcessing]);
+
+  const hasVisibleSinceLastVisit = hasSinceLastVisitChanges(sinceLastVisit);
+  const backgroundLastProcessedAt = ws.background?.lastProcessedAt ?? null;
+  useEffect(() => {
+    if (isDemo || ws.status !== 'ready' || !setProjectUnseen) return;
+    setProjectUnseen(projectId, hasVisibleSinceLastVisit, backgroundLastProcessedAt);
+  }, [isDemo, ws.status, setProjectUnseen, projectId, hasVisibleSinceLastVisit, backgroundLastProcessedAt]);
   const dismissSinceLastVisit = useCallback(() => {
     setDismissedSince(ws.sinceLastVisit?.since ?? null);
     // The demo snapshot hides the bar for this session only.
@@ -355,6 +384,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
       setSolvingClusterId(clusterId);
       const body: SolveClusterRequest = { workspaceId: projectId, clusterId };
       void runSolveStream(`/api/clusters/${encodeURIComponent(clusterId)}/solve`, body, {
+        headers: fallbackHeadersRef.current,
         onStageComplete: (stage, payload) => {
           if (stage === 'stage_4') upsertSolutionSet(clusterId, payload as SolutionSetDoc);
         },
@@ -379,7 +409,6 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
   // ---- Gates, loading, errors --------------------------------------------
 
   const here = typeof window === 'undefined' ? `/projects/${projectId}` : window.location.pathname;
-  const auth = projects?.auth;
   if (projectId !== DEMO_WORKSPACE_ID && auth?.status === 'ready' && !auth.me.authenticated) {
     return <SignInNotice title="Sign in to open this project" returnTo={here} oauthConfigured={auth.me.githubOAuthConfigured} />;
   }
@@ -548,6 +577,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
             variant="ghost"
             onClick={() => setIngestOpen(true)}
             disabled={addFeedbackBlocked}
+            className="min-h-8 min-w-8 sm:min-h-0 sm:min-w-0"
             title={isDemo ? 'Pre-indexed demo — inspect how ingestion works' : addFeedbackBlocked ? 'Index at least one repository first.' : 'Add customer feedback'}
           >
             <Upload className="size-3.5" aria-hidden="true" />
@@ -558,7 +588,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
               </span>
             )}
           </Button>
-          <Button size="sm" variant="secondary" onClick={ws.openEvidenceDrawer} disabled={!latestRun} title="Evidence">
+          <Button size="sm" variant="secondary" onClick={ws.openEvidenceDrawer} disabled={!latestRun} className="min-h-8 min-w-8 sm:min-h-0 sm:min-w-0" title="Evidence">
             <ScrollText className="size-3.5" aria-hidden="true" />
             <span className="sr-only sm:not-sr-only">Evidence</span>
             <span className="rounded-full bg-surface-hover px-1.5 font-mono text-2xs tabular-nums text-fg-muted">{ws.effectiveSignals.length}</span>
@@ -583,6 +613,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
             onClusterAction={ws.applyClusterAction}
             sinceLastVisit={sinceLastVisit}
             onDismissSinceLastVisit={dismissSinceLastVisit}
+            demo={isDemo}
             emptyState={
               <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
                 <span className="flex size-10 items-center justify-center rounded-full bg-surface shadow-paper">
@@ -734,7 +765,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
             type="button"
             onClick={() => setRunToast(null)}
             aria-label="Dismiss notification"
-            className="focus-ring -mr-1 -mt-0.5 rounded p-0.5 text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
+            className="focus-ring -mr-1.5 -mt-1 inline-flex size-6 shrink-0 items-center justify-center rounded text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
           >
             <X className="size-3.5" aria-hidden="true" />
           </button>

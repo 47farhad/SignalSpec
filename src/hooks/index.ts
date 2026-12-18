@@ -22,4 +22,14 @@ export {
   type LastWebhookStatus,
   type UseFeedbackInboxResult,
 } from './useFeedbackInbox';
-export { useAccountKey, useProcessingMode, deriveProcessingMode, type ProcessingMode } from './useAccountKey';
+export {
+  useAccountKey,
+  useProcessingMode,
+  deriveProcessingMode,
+  isVertexEntitled,
+  hasInteractiveModel,
+  buildFallbackLLMHeaders,
+  type ProcessingMode,
+  type InteractiveModelInput,
+  type UseProcessingModeResult,
+} from './useAccountKey';

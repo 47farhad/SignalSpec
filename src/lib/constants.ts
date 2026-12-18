@@ -396,6 +396,12 @@ export const SSE_RESPONSE_HEADERS = {
 /** Heartbeat interval (`: keep-alive\n\n`) in milliseconds to prevent Cloud Run / proxy idle timeouts. */
 export const SSE_KEEPALIVE_INTERVAL_MS = 15_000 as const;
 
+/** Per-call LLM timeout; a hung or runaway generation fails fast instead of eating the 300 s Cloud Run budget. */
+export const LLM_CALL_TIMEOUT_MS = 120_000 as const;
+
+/** Total budget for an interactive `POST /api/signals/run` pipeline (Cloud Run request timeout is 300 s). */
+export const INTERACTIVE_RUN_BUDGET_MS = 240_000 as const;
+
 /** Canonical Firestore collection and subcollection names (1 MiB-safe schema, Section 10). */
 export const FIRESTORE_COLLECTIONS = {
   PUBLIC_REPO_SNAPSHOTS: "publicRepoSnapshots",
@@ -436,7 +442,7 @@ export const INGEST_TICK_LIMITS = {
   /** Maximum eligible pending workspaces scanned per tick to find up to `MAX_PROJECTS_PER_TICK` runnable ones. */
   MAX_CANDIDATES_PER_TICK: 200,
   TICK_BUDGET_MS: 240_000,
-  PER_PROJECT_BUDGET_MS: 60_000,
+  PER_PROJECT_BUDGET_MS: 120_000,
   MIN_PROJECT_BUDGET_MS: 15_000,
   MAX_ITEMS_PER_PROJECT: 50,
   MAX_RUNS_PER_PROJECT_PER_DAY: 24,

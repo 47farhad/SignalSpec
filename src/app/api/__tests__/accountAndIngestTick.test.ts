@@ -208,6 +208,25 @@ describe("/api/account/llm-key", () => {
 describe("account Vertex entitlement", () => {
   const card = { cardNumber: "4242 0042 4242 4242", expiry: "12/99", cvc: "123" };
 
+  it("resumes VERTEX_EXPIRED pauses and clears no-model backoff on signed-in checkout", async () => {
+    const vertexPaused = await createProject({ githubUserId: USER, name: "Vertex paused" });
+    const noModel = await createProject({ githubUserId: USER, name: "No model backoff" });
+    await updateWorkspaceBackground(vertexPaused.id, {
+      state: "paused",
+      lastError: { code: "VERTEX_EXPIRED", message: "expired", at: new Date().toISOString() },
+    });
+    await updateWorkspaceBackground(noModel.id, {
+      nextEligibleAt: new Date(Date.now() + 3_600_000).toISOString(),
+      skipReason: "no_model",
+    });
+
+    const paid = await checkoutPost(req("/api/billing/mock-checkout", { method: "POST", cookie: sessionCookie(), body: card }));
+    expect(paid.status).toBe(200);
+
+    expect((await getProjectForUser(vertexPaused.id, USER)).background).toMatchObject({ state: "idle", lastError: null });
+    expect((await getProjectForUser(noModel.id, USER)).background).toMatchObject({ nextEligibleAt: null, skipReason: null });
+  });
+
   it("persists the entitlement for signed-in checkout and restores the cookie elsewhere", async () => {
     const cookie = sessionCookie();
     const paid = await checkoutPost(req("/api/billing/mock-checkout", { method: "POST", cookie, body: card }));

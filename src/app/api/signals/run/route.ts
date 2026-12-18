@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { STAGE_1_LIMITS } from "@/lib/constants";
+import { INTERACTIVE_RUN_BUDGET_MS, STAGE_1_LIMITS } from "@/lib/constants";
 import {
   buildAssembledSignalRun,
   getHydratedWorkspace,
@@ -260,6 +260,7 @@ export async function POST(req: NextRequest): Promise<Response> {
             processPendingFeedbackInternal(workspaceId, llmCtx, {
               skipLease: true,
               signal,
+              deadlineMs: Date.now() + INTERACTIVE_RUN_BUDGET_MS,
               onProgress: (p) => {
                 emit({
                   event: "progress",
@@ -275,6 +276,18 @@ export async function POST(req: NextRequest): Promise<Response> {
         );
 
         if (signal.aborted) return;
+        if (batchSummary.skippedReason === "aborted") {
+          emit({
+            event: "error",
+            data: {
+              code: "RUN_TIMEOUT",
+              message:
+                "Processing took too long and was stopped. Your feedback is still waiting; try again.",
+              retryable: true,
+            },
+          });
+          return;
+        }
 
         const assembled = await buildAssembledSignalRun(workspaceId, hydrated.workspace);
         const pendingSummary = await syncWorkspacePendingSummary(workspaceId);

@@ -55,11 +55,14 @@ export function MockCheckoutPanel({ entitlement, signedIn = false, savedKeyProvi
     setBusy(true);
     setError(null);
     const result = await entitlement.checkout({ cardNumber, expiry, cvc });
-    setCardNumber('');
-    setExpiry('');
-    setCvc('');
+    if (result.ok) {
+      setCardNumber('');
+      setExpiry('');
+      setCvc('');
+    } else {
+      setError(result.error);
+    }
     setBusy(false);
-    if (!result.ok) setError(result.error);
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {

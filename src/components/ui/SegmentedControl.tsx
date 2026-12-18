@@ -62,7 +62,7 @@ export function SegmentedControl<T extends string>({
       onKeyDown={onKeyDown}
       className={cn(
         'inline-flex items-center gap-0.5 rounded-lg bg-surface-hover p-0.5',
-        fullWidth && 'flex w-full',
+        fullWidth && 'flex w-full max-w-full',
         className,
       )}
     >
@@ -87,7 +87,7 @@ export function SegmentedControl<T extends string>({
               size === 'sm' && 'h-6 justify-center whitespace-nowrap px-2 text-meta',
               size === 'md' && 'h-7 justify-center whitespace-nowrap px-3 text-[13px]',
               size === 'lg' && 'min-h-14 flex-col items-start justify-center px-4 py-2.5 text-left text-[13px]',
-              fullWidth && 'flex-1',
+              fullWidth && 'min-w-0 flex-1',
               selected ? 'bg-surface text-fg shadow-paper' : 'text-fg-muted hover:text-fg',
             )}
           >

@@ -14,7 +14,10 @@ const display = Newsreader({
 const mono = JetBrains_Mono({ subsets: ['latin'], variable: '--font-mono', display: 'swap' });
 
 export const metadata: Metadata = {
-  title: 'SignalSpec — Build what your customers keep asking for',
+  title: {
+    default: 'SignalSpec — Build what your customers keep asking for',
+    template: '%s · SignalSpec',
+  },
   description:
     'SignalSpec reads your customer feedback alongside your code, tells you which problem to solve next, and writes the spec your coding agent needs to ship it.',
 };

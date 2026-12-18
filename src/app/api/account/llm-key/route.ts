@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { listProjectsForUser, updateWorkspaceBackground } from "@/lib/db/firestore";
+import { resumeProjectsForNewModel } from "@/lib/db/firestore";
 import {
   deleteLLMCredential,
   getLLMCredentialMetadata,
@@ -45,26 +45,6 @@ function optionalModel(value: unknown): string | undefined | null {
   return typeof value === "string" && MODEL_ID_REGEX.test(value.trim())
     ? value.trim()
     : null;
-}
-
-/**
- * A freshly saved key makes the owner's projects processable again: un-pause those paused for
- * KEY_INVALID and clear the tick's "no model" backoff so the next tick picks them up.
- */
-async function resumeKeyPausedProjects(githubUserId: string): Promise<void> {
-  const projects = await listProjectsForUser(githubUserId);
-  await Promise.all(
-    projects.map((p) => {
-      const bg = p.background;
-      if (bg?.state === "paused" && bg.lastError?.code === "KEY_INVALID") {
-        return updateWorkspaceBackground(p.id, { state: "idle", lastError: null, retryAt: null, nextEligibleAt: null, skipReason: null });
-      }
-      if (bg?.skipReason === "no_model") {
-        return updateWorkspaceBackground(p.id, { nextEligibleAt: null, skipReason: null });
-      }
-      return undefined;
-    }),
-  );
 }
 
 export async function GET(req: NextRequest): Promise<Response> {
@@ -127,7 +107,7 @@ export async function PUT(req: NextRequest): Promise<Response> {
     modelFast,
     modelDeep,
   });
-  await resumeKeyPausedProjects(session.githubUserId);
+  await resumeProjectsForNewModel(session.githubUserId, "KEY_INVALID");
   return ok({ credential });
 }
 

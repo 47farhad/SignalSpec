@@ -15,11 +15,13 @@ interface Part {
 
 const plural = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
 
+const DEMO_SINCE_LABEL = 'Mon 09:00';
+
 function formatSince(iso: string): string {
   const d = new Date(iso);
   const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   const days = (Date.now() - d.getTime()) / 86_400_000;
-  if (days < 7) return `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${time}`;
+  if (days >= 0 && days < 7) return `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${time}`;
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
@@ -69,10 +71,17 @@ export interface SinceLastVisitBarProps {
   summary: SinceLastVisitSummary;
   onSelectIssue: (issueId: string) => void;
   onDismiss: () => void;
+  /** Demo project: uses a fixed sample timestamp matching `BackgroundStatus`. */
+  demo?: boolean;
+}
+
+/** True when `SinceLastVisitBar` would render at least one non-zero change part. */
+export function hasSinceLastVisitChanges(summary: SinceLastVisitSummary | null | undefined): boolean {
+  return Boolean(summary && buildParts(summary).length > 0);
 }
 
 /** One dismissible line summarising what changed since the user's last visit. Hidden when everything is zero. */
-export function SinceLastVisitBar({ summary, onSelectIssue, onDismiss }: SinceLastVisitBarProps) {
+export function SinceLastVisitBar({ summary, onSelectIssue, onDismiss, demo = false }: SinceLastVisitBarProps) {
   const parts = buildParts(summary);
   if (parts.length === 0) return null;
   const shown = parts.slice(0, MAX_PARTS);
@@ -81,7 +90,7 @@ export function SinceLastVisitBar({ summary, onSelectIssue, onDismiss }: SinceLa
   return (
     <section aria-label="Since your last visit" className="flex items-start gap-2 rounded-xl bg-info-bg px-3 py-2 text-meta text-fg-muted">
       <p className="min-w-0 flex-1">
-        Since {formatSince(summary.since)}
+        Since {demo ? DEMO_SINCE_LABEL : formatSince(summary.since)}
         {shown.map((part) => (
           <span key={part.key}>
             {' · '}
@@ -109,7 +118,7 @@ export function SinceLastVisitBar({ summary, onSelectIssue, onDismiss }: SinceLa
         type="button"
         onClick={onDismiss}
         aria-label="Dismiss changes since your last visit"
-        className="focus-ring -mr-1 -mt-0.5 rounded p-0.5 text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
+        className="focus-ring -mr-1.5 -mt-1 inline-flex size-6 shrink-0 items-center justify-center rounded text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
       >
         <X className="size-3.5" aria-hidden="true" />
       </button>

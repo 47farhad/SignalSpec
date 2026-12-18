@@ -8,7 +8,6 @@ import type { ProjectListItem, ProjectRepoRef } from '@/types/signalspec';
 import { DEFAULT_PROVIDER_MODELS, DEMO_WORKSPACE_ID } from '@/lib/constants';
 import { SignalSpecMark } from '@/components/landing/LandingHeader';
 import { Button, MonoText, buttonClasses, cn } from '@/components/ui';
-import { useProcessingMode } from '@/hooks/useAccountKey';
 import { useBYOKKeys } from '@/hooks/useBYOKKeys';
 import { repoStatus, useRequiredProjects, type RepoIndexStatus } from '@/hooks/useProjects';
 import { sidebarGlyph, type SidebarGlyph } from './BackgroundStatus';
@@ -20,6 +19,8 @@ export interface ProjectsSidebarProps {
   onToggleCollapsed?: () => void;
   /** Called after any navigation so the mobile drawer can close. */
   onNavigate?: () => void;
+  /** Rendered inside the mobile drawer whose header already displays the brand mark. */
+  inDrawer?: boolean;
 }
 
 const DEMO_REPO: ProjectRepoRef = {
@@ -53,13 +54,13 @@ function StatusGlyphView({ glyph }: { glyph: SidebarGlyph }) {
   );
 }
 
-export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNavigate }: ProjectsSidebarProps) {
+export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNavigate, inDrawer = false }: ProjectsSidebarProps) {
   const ctx = useRequiredProjects();
   const router = useRouter();
   const pathname = usePathname();
   const { projectId: activeId } = useParams<{ projectId?: string }>();
   const byok = useBYOKKeys();
-  const processing = useProcessingMode(ctx.auth.status === 'ready' && ctx.auth.me.authenticated);
+  const processing = ctx.processing;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
@@ -117,14 +118,24 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
   const saved = processing.credential;
   const sessionLabel = byok.hasActiveKey && byok.settings ? DEFAULT_PROVIDER_MODELS[byok.settings.provider].label : byok.hasPasscode ? 'Passcode' : null;
   const keyRejected = !sessionLabel && Boolean(saved?.lastError);
+  const vertexEntitled = processing.vertexEntitled;
   const keyLabel =
     sessionLabel ??
-    (saved ? (saved.lastError ? 'Key rejected' : `${DEFAULT_PROVIDER_MODELS[saved.provider].label} · saved`) : processing.vertex.accountEntitled ? 'Vertex AI' : 'Add key');
-  const keyDot = keyRejected ? 'bg-danger-solid' : ctx.hasCredentials || saved || processing.vertex.accountEntitled ? 'bg-success-solid' : 'bg-warning-solid';
+    (saved ? (saved.lastError ? 'Key rejected' : `${DEFAULT_PROVIDER_MODELS[saved.provider].label} · saved`) : vertexEntitled ? 'Vertex AI' : 'Add key');
+  const keyDot = keyRejected ? 'bg-danger-solid' : ctx.hasCredentials || saved || vertexEntitled ? 'bg-success-solid' : 'bg-warning-solid';
 
   function renderProject(project: ListedProject, demo = false) {
     const active = project.id === activeId;
-    const glyph = demo ? null : sidebarGlyph(project, processing.mode);
+    const unseenOverride = ctx.unseenByProject[project.id];
+    const listProcessedAt = project.background?.lastProcessedAt ?? null;
+    const overrideFresh =
+      Boolean(unseenOverride) && !(listProcessedAt && (!unseenOverride.lastProcessedAt || listProcessedAt > unseenOverride.lastProcessedAt));
+    const glyph = demo
+      ? null
+      : sidebarGlyph(project, processing.mode, {
+          processing: Boolean(ctx.processingProjects[project.id]),
+          hasUnseen: overrideFresh ? unseenOverride.hasUnseen : undefined,
+        });
     const open = expanded[project.id] ?? active;
     const listId = `project-repos-${project.id}`;
     return (
@@ -142,6 +153,7 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
           </button>
           <Link
             href={`/projects/${encodeURIComponent(project.id)}${demo ? '?entry=demo' : ''}`}
+            data-project-link={demo ? undefined : project.id}
             aria-current={active ? 'page' : undefined}
             onClick={onNavigate}
             className={cn('focus-ring min-w-0 flex-1 truncate rounded py-1.5 text-[13px]', active ? 'font-medium text-fg' : 'text-fg-muted hover:text-fg')}
@@ -230,6 +242,7 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
           <Link
             key={project.id}
             href={`/projects/${encodeURIComponent(project.id)}`}
+            data-project-link={project.id}
             title={project.name}
             aria-label={project.name}
             aria-current={project.id === activeId ? 'page' : undefined}
@@ -256,19 +269,23 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
 
   return (
     <nav aria-label="Projects" className="flex min-h-full flex-col">
-      <div className="flex items-center gap-2 px-3 pb-2 pt-3">
-        <Link href="/" className="focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-md">
-          <SignalSpecMark className="size-5 shrink-0 text-fg" />
-          <span className="truncate text-[13px] font-semibold tracking-tight text-fg">SignalSpec</span>
-        </Link>
-        {toggle}
-      </div>
+      {!inDrawer && (
+        <div className="flex items-center gap-2 px-3 pb-2 pt-3">
+          <Link href="/" className="focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-md">
+            <SignalSpecMark className="size-5 shrink-0 text-fg" />
+            <span className="truncate text-[13px] font-semibold tracking-tight text-fg">SignalSpec</span>
+          </Link>
+          {toggle}
+        </div>
+      )}
 
       <div className="flex flex-1 flex-col gap-4 px-2 pb-3">
         {signedIn && (
           <section aria-label="Your projects">
             <div className="flex items-center justify-between px-1.5 pb-1">
-              <h2 className="text-meta font-medium text-fg-subtle">Projects</h2>
+              <h2 tabIndex={-1} data-projects-heading="" className="focus-ring rounded text-meta font-medium text-fg-subtle">
+                Projects
+              </h2>
               <button
                 ref={plusRef}
                 type="button"

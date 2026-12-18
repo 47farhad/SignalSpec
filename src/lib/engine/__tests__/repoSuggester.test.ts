@@ -116,6 +116,17 @@ describe("engine/repoSuggester — deterministic repository suggestion scorer", 
       expect(suggestions[0].reason).toContain("“sync”");
     });
 
+    it("explains an exact name match even when tokenization differs", () => {
+      const { suggestions } = suggestRepos({
+        candidates: [makeRepo("acme/signalspec"), makeRepo("acme/unrelated")],
+        projectName: "SignalSpec",
+        nowMs: NOW_MS,
+      });
+
+      expect(suggestions[0].repo.fullName).toBe("acme/signalspec");
+      expect(suggestions[0].reason).toMatch(/^Name matches “signalspec”/i);
+    });
+
     it("scores affinity with existing project repos (owner, prefix, tokens, language, topics)", () => {
       const existing = [
         makeRepo("acme/billing-api", {

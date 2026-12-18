@@ -28,6 +28,19 @@ interface Account {
 let account: Account;
 const calls: Array<{ method: string; url: string; body?: unknown }> = [];
 
+vi.mock('@/components/landing/LandingHeader', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/landing/LandingHeader')>()),
+  useAuthMe: () => ({
+    status: 'ready',
+    me: {
+      authenticated: account.signedIn,
+      localBridgeEnabled: false,
+      githubOAuthConfigured: true,
+      ...(account.signedIn ? { githubUser: { id: '1', login: 'octo' } } : {}),
+    },
+  }),
+}));
+
 beforeEach(() => {
   window.sessionStorage.clear();
   calls.length = 0;
@@ -79,6 +92,7 @@ describe('BYOKSettingsModal · keep this key', () => {
     account.signedIn = false;
     const { user, onClose } = await openModal();
     await waitFor(() => expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', expect.stringContaining('/api/auth/github/login?returnTo=')));
+    expect(calls.filter((c) => c.url === '/api/account/llm-key')).toHaveLength(0);
     expect(screen.queryByRole('group', { name: 'Keep this key' })).not.toBeInTheDocument();
     expect(screen.getByText(/Stored in this browser tab’s sessionStorage only/)).toBeInTheDocument();
 
@@ -179,6 +193,47 @@ describe('BYOKSettingsModal · Vertex tab', () => {
     expect(screen.getByText('· saved to your account')).toBeInTheDocument();
     expect(screen.getByText('expires 2027-01-17')).toBeInTheDocument();
     expect(screen.getByText('Used for background processing when you have no saved key.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear Session Key' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save to session' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/sessionStorage only/)).not.toBeInTheDocument();
+  });
+
+  it('keeps card fields on failed mock checkout and clears them on success', async () => {
+    account.signedIn = false;
+    let succeed = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/billing/entitlement') {
+          return Response.json(succeed ? { vertexEntitled: true, expiresAt: Date.UTC(2027, 0, 17) } : { vertexEntitled: false });
+        }
+        if (url === '/api/billing/mock-checkout') {
+          return succeed
+            ? Response.json({ vertexEntitled: true, expiresAt: Date.UTC(2027, 0, 17) })
+            : Response.json({ error: 'Enter the expiry as MM/YY.', code: 'INVALID_PAYMENT_DETAILS' }, { status: 400 });
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+    const { user } = await openModal();
+    await user.click(screen.getByRole('radio', { name: 'Vertex AI' }));
+    const card = await screen.findByLabelText('Card number');
+    const expiry = screen.getByLabelText('Expiry');
+    const cvc = screen.getByLabelText('CVC');
+    await user.type(card, '4111111111111111');
+    await user.type(expiry, '99/99');
+    await user.type(cvc, '123');
+    await user.click(screen.getByRole('button', { name: 'Pay (test mode)' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enter the expiry as MM/YY.');
+    expect(card).toHaveValue('4111111111111111');
+    expect(expiry).toHaveValue('99/99');
+    expect(cvc).toHaveValue('123');
+
+    succeed = true;
+    await user.click(screen.getByRole('button', { name: 'Pay (test mode)' }));
+    expect(await screen.findByText('Vertex AI unlocked')).toBeInTheDocument();
   });
 
   it('shows the expiration date when Vertex entitlement expired and opens directly on the Vertex tab from GlobalModalsHost', async () => {

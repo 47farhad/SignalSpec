@@ -71,8 +71,19 @@ describe('sidebarGlyph priority', () => {
   it('shows nothing for healthy projects, queued items with a model, or when the visit is unknown', () => {
     expect(sidebarGlyph({ background: bg({ lastProcessedAt: minutesAgo(90) }), lastVisitAt: visit }, 'saved_key')).toBeNull();
     expect(sidebarGlyph({ background: bg({ pendingCount: 3, lastProcessedAt: minutesAgo(90) }), lastVisitAt: visit }, 'saved_key')).toBeNull();
+    expect(sidebarGlyph({ background: bg({ lastProcessedAt: minutesAgo(1), lastProcessedCount: 0 }), lastVisitAt: visit }, 'saved_key')).toBeNull();
     expect(sidebarGlyph({ background: bg({ lastProcessedAt: minutesAgo(1) }) }, 'saved_key')).toBeNull();
     expect(sidebarGlyph({}, 'none')).toBeNull();
+  });
+
+  it('honors live local processing and explicit hasUnseen overrides matching the bar', () => {
+    expect(sidebarGlyph({}, 'none', { processing: true })).toEqual({ kind: 'spinner', label: 'processing' });
+    expect(sidebarGlyph({ background: bg({ state: 'paused' }) }, 'none', { processing: true })?.kind).toBe('danger');
+    expect(sidebarGlyph({ background: bg({ lastProcessedAt: minutesAgo(1) }), lastVisitAt: visit }, 'saved_key', { hasUnseen: false })).toBeNull();
+    expect(sidebarGlyph({ background: bg({ lastProcessedAt: minutesAgo(90) }), lastVisitAt: visit }, 'saved_key', { hasUnseen: true })).toEqual({
+      kind: 'unseen',
+      label: 'new changes',
+    });
   });
 });
 
@@ -141,6 +152,18 @@ describe('BackgroundStatus popover', () => {
     expect(screen.getByText('Updated 12 min ago')).toBeInTheDocument();
     expect(screen.getByText(/Demo · shows how background processing looks/)).toBeInTheDocument();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('uses never-run copy before the first run and viewport-safe mobile popover positioning', () => {
+    const neverRun = bg({ lastProcessedAt: null, lastProcessedCount: 0, pendingCount: 2 });
+    render(<BackgroundStatus {...baseProps} pendingCount={2} background={neverRun} />);
+    const region = screen.getByRole('region', { name: 'Background processing' });
+    expect(within(region).getByText('Next check within 15 min.')).toBeInTheDocument();
+    expect(within(region).getByText('Not yet')).toBeInTheDocument();
+    expect(within(region).getByText('Within 15 min')).toBeInTheDocument();
+    expect(within(region).queryByText('—')).not.toBeInTheDocument();
+    expect(within(region).queryByText(/Next check soon/)).not.toBeInTheDocument();
+    expect(region).toHaveClass('left-4', 'right-4', 'sm:left-0', 'sm:w-[300px]');
   });
 
   it('inline variant is a single line without a popover', () => {

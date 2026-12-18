@@ -46,9 +46,10 @@ function loadAuthMe(): Promise<AuthMeResponse | null> {
   return authMePromise;
 }
 
-export function useAuthMe(): AuthState {
+export function useAuthMe(enabled = true): AuthState {
   const [state, setState] = useState<AuthState>({ status: 'loading' });
   useEffect(() => {
+    if (!enabled) return;
     let live = true;
     void loadAuthMe().then((me) => {
       if (live) setState(me ? { status: 'ready', me } : { status: 'unavailable' });
@@ -56,7 +57,7 @@ export function useAuthMe(): AuthState {
     return () => {
       live = false;
     };
-  }, []);
+  }, [enabled]);
   return state;
 }
 

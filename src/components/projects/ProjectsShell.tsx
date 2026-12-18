@@ -1,12 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Menu } from 'lucide-react';
 import type { IndexRepoRequest, ProjectDoc, ProjectRepoRef } from '@/types/signalspec';
 import { DEMO_WORKSPACE_ID } from '@/lib/constants';
-import { useAuthMe } from '@/components/landing/LandingHeader';
+import { SignalSpecMark, useAuthMe } from '@/components/landing/LandingHeader';
 import { DrawerShell, cn } from '@/components/ui';
+import { buildFallbackLLMHeaders, hasInteractiveModel, useProcessingMode } from '@/hooks/useAccountKey';
 import { useBYOKKeys } from '@/hooks/useBYOKKeys';
 import { useSSEStream } from '@/hooks/useSSEStream';
 import {
@@ -15,6 +17,7 @@ import {
   type ProjectsContextValue,
   type ProjectsList,
   type RepoIndexRun,
+  type UnseenProjectState,
 } from '@/hooks/useProjects';
 import { projectsApi } from './projectsApi';
 import { ProjectSettingsDialog } from './ProjectSettingsDialog';
@@ -36,13 +39,25 @@ function isTypingTarget(target: EventTarget | null): boolean {
 export function ProjectsShell({ children }: { children: ReactNode }) {
   const auth = useAuthMe();
   const { projectId: routeProjectId } = useParams<{ projectId?: string }>();
+  const authenticated = auth.status === 'ready' && auth.me.authenticated;
   const { hasActiveKey, hasPasscode } = useBYOKKeys();
-  const hasCredentials = hasActiveKey || hasPasscode;
+  const processing = useProcessingMode(authenticated, { vertex: true });
+  const modelInput = useMemo(
+    () => ({ hasSessionKey: hasActiveKey, hasPasscode, credential: processing.credential, vertexEntitled: processing.vertexEntitled }),
+    [hasActiveKey, hasPasscode, processing.credential, processing.vertexEntitled],
+  );
+  const hasCredentials = hasInteractiveModel(modelInput);
+  const fallbackHeadersRef = useRef<Record<string, string>>({});
+  fallbackHeadersRef.current = buildFallbackLLMHeaders(modelInput);
   const indexStream = useSSEStream();
   const { runStream } = indexStream;
 
   const [projects, setProjects] = useState<ProjectsList>({ status: 'loading', items: [] });
+  const projectsRef = useRef(projects.items);
+  projectsRef.current = projects.items;
   const [indexRuns, setIndexRuns] = useState<Record<string, RepoIndexRun>>({});
+  const [processingProjects, setProcessingProjects] = useState<Record<string, boolean>>({});
+  const [unseenByProject, setUnseenByProject] = useState<Record<string, UnseenProjectState>>({});
   const [activeIndexKey, setActiveIndexKey] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const [settingsProjectId, setSettingsProjectId] = useState<string | null>(null);
@@ -50,16 +65,18 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  const authenticated = auth.status === 'ready' && auth.me.authenticated;
-
   const reloadProjects = useCallback(async () => {
+    if (!authenticated) {
+      setProjects({ status: 'ready', items: [] });
+      return;
+    }
     try {
       const { projects: items } = await projectsApi.list();
       setProjects({ status: 'ready', items: [...items].sort(byRecentlyUpdated) });
     } catch (err) {
       setProjects((prev) => ({ status: 'error', items: prev.items, error: err instanceof Error ? err.message : 'Couldn’t load projects.' }));
     }
-  }, []);
+  }, [authenticated]);
 
   useEffect(() => {
     if (auth.status === 'loading') return;
@@ -75,7 +92,36 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
   }, []);
 
   const removeProject = useCallback((projectId: string) => {
+    const current = projectsRef.current;
+    const idx = current.findIndex((p) => p.id === projectId);
+    const remaining = current.filter((p) => p.id !== projectId);
+    const nextId = idx === -1 ? null : (remaining[Math.min(idx, remaining.length - 1)]?.id ?? null);
     setProjects((prev) => ({ status: 'ready', items: prev.items.filter((p) => p.id !== projectId) }));
+    requestAnimationFrame(() => {
+      const root = document.querySelector<HTMLElement>('[data-projects-drawer]') ?? document;
+      const link = nextId
+        ? [...root.querySelectorAll<HTMLElement>('[data-project-link]')].find((el) => el.dataset.projectLink === nextId)
+        : null;
+      (link ?? root.querySelector<HTMLElement>('[data-projects-heading]'))?.focus();
+    });
+  }, []);
+
+  const setProjectProcessing = useCallback((projectId: string, active: boolean) => {
+    setProcessingProjects((prev) => {
+      if (Boolean(prev[projectId]) === active) return prev;
+      const next = { ...prev };
+      if (active) next[projectId] = true;
+      else delete next[projectId];
+      return next;
+    });
+  }, []);
+
+  const setProjectUnseen = useCallback((projectId: string, hasUnseen: boolean, lastProcessedAt: string | null) => {
+    setUnseenByProject((prev) => {
+      const cur = prev[projectId];
+      if (cur && cur.hasUnseen === hasUnseen && cur.lastProcessedAt === lastProcessedAt) return prev;
+      return { ...prev, [projectId]: { hasUnseen, lastProcessedAt } };
+    });
   }, []);
 
   // ---- Index queue: repos index one at a time, in the order they were queued ----
@@ -95,7 +141,7 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
         setIndexRuns((prev) => ({ ...prev, [job.key]: { status: 'failed', message } }));
         setAnnouncement(`${job.repo.repoFullName} indexing failed`);
       };
-      const ok = await runStream('/api/repos/index', body, { onError: (error) => fail(error.message) });
+      const ok = await runStream('/api/repos/index', body, { headers: fallbackHeadersRef.current, onError: (error) => fail(error.message) });
       pendingRef.current.delete(job.key);
       if (!ok) {
         setIndexRuns((prev) => (prev[job.key]?.status === 'indexing' ? { ...prev, [job.key]: { status: 'failed', message: 'Indexing stopped.' } } : prev));
@@ -139,6 +185,11 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
       indexStream,
       activeIndexKey,
       hasCredentials,
+      processing,
+      processingProjects,
+      setProjectProcessing,
+      unseenByProject,
+      setProjectUnseen,
       repoGraphTarget,
       openRepoGraph: (projectId, repoFullName) => setRepoGraphTarget({ projectId, repoFullName }),
       closeRepoGraph: () => setRepoGraphTarget(null),
@@ -146,7 +197,25 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
       openSettings: setSettingsProjectId,
       closeSettings: () => setSettingsProjectId(null),
     }),
-    [auth, projects, reloadProjects, upsertProject, removeProject, indexRuns, indexRepo, indexStream, activeIndexKey, hasCredentials, repoGraphTarget, settingsProjectId],
+    [
+      auth,
+      projects,
+      reloadProjects,
+      upsertProject,
+      removeProject,
+      indexRuns,
+      indexRepo,
+      indexStream,
+      activeIndexKey,
+      hasCredentials,
+      processing,
+      processingProjects,
+      setProjectProcessing,
+      unseenByProject,
+      setProjectUnseen,
+      repoGraphTarget,
+      settingsProjectId,
+    ],
   );
 
   // `[` collapses the sidebar (same guards as the lens shortcuts).
@@ -187,8 +256,21 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
         </div>
       </div>
 
-      <DrawerShell open={drawerOpen} onClose={() => setDrawerOpen(false)} side="left" width="md" title="Projects">
-        <ProjectsSidebar onNavigate={() => setDrawerOpen(false)} />
+      <DrawerShell
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        side="left"
+        width="md"
+        title={
+          <Link href="/" onClick={() => setDrawerOpen(false)} className="focus-ring flex items-center gap-2 rounded-md">
+            <SignalSpecMark className="size-5 shrink-0 text-fg" />
+            <span className="truncate text-[13px] font-semibold tracking-tight text-fg">SignalSpec</span>
+          </Link>
+        }
+      >
+        <div data-projects-drawer="" className="min-h-full">
+          <ProjectsSidebar inDrawer onNavigate={() => setDrawerOpen(false)} />
+        </div>
       </DrawerShell>
       <ProjectSettingsDialog project={settingsProject} onClose={value.closeSettings} />
       <p aria-live="polite" className="sr-only">

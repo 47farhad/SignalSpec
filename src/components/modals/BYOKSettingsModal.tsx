@@ -108,15 +108,19 @@ function BYOKSettingsForm({ onClose, initialProvider }: { onClose: () => void; i
       description="Powers indexing, extraction, solving and background processing."
       footer={
         <>
-          <Button variant="danger" size="sm" className="mr-auto" onClick={onClear} disabled={!settings}>
-            Clear Session Key
-          </Button>
+          {!isVertex && (
+            <Button variant="danger" size="sm" className="mr-auto" onClick={onClear} disabled={!settings}>
+              Clear Session Key
+            </Button>
+          )}
           <Button variant="ghost" size="sm" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" form="byok-settings-form" variant="primary" size="sm" disabled={!canSave}>
-            {toAccount ? 'Save to account' : 'Save to session'}
-          </Button>
+          {!isVertex && (
+            <Button type="submit" form="byok-settings-form" variant="primary" size="sm" disabled={!canSave}>
+              {toAccount ? 'Save to account' : 'Save to session'}
+            </Button>
+          )}
         </>
       }
     >
@@ -308,12 +312,14 @@ function BYOKSettingsForm({ onClose, initialProvider }: { onClose: () => void; i
           </div>
         )}
 
-        <p className="flex items-center gap-2 text-meta text-fg-subtle">
-          <Lock className="size-3 shrink-0" aria-hidden="true" />
-          {toAccount
-            ? 'Encrypted on our server · never shown again or logged'
-            : 'Stored in this browser tab’s sessionStorage only · never persisted or logged'}
-        </p>
+        {!isVertex && (
+          <p className="flex items-center gap-2 text-meta text-fg-subtle">
+            <Lock className="size-3 shrink-0" aria-hidden="true" />
+            {toAccount
+              ? 'Encrypted on our server · never shown again or logged'
+              : 'Stored in this browser tab’s sessionStorage only · never persisted or logged'}
+          </p>
+        )}
       </form>
     </ModalShell>
   );

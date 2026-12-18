@@ -301,6 +301,12 @@ export function suggestRepos(input: SuggestReposInput): SuggestReposResult {
             : 0),
         text: `name matches ${formatQuotedList(matchedInName)}`,
       });
+    } else if (compactProjectName.length >= 2 && compactRepoName === compactProjectName) {
+      // Same name, different tokenization (e.g. "SignalSpec" vs "signalspec").
+      clauses.push({
+        weight: WEIGHTS.EXACT_PROJECT_NAME_MATCH,
+        text: `name matches ${formatQuotedList([shortName])}`,
+      });
     }
 
     if (matchedInTopic.length > 0) {

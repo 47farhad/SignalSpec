@@ -84,7 +84,12 @@ async function fetchWorkspace(projectId: string): Promise<HydratedWorkspacePaylo
  * derived value (ranking, E0, compiled spec, Agent Readiness) recomputed
  * instantly through the deterministic engine. `demo` projects never persist. The selected issue comes from the URL (`issueId`).
  */
-export function useWorkspaceState(projectId: string, initialData?: HydratedWorkspacePayload, issueId?: string | null) {
+export function useWorkspaceState(
+  projectId: string,
+  initialData?: HydratedWorkspacePayload,
+  issueId?: string | null,
+  enabled = true,
+) {
   const [data, setData] = useState<HydratedWorkspacePayload | null>(initialData ?? null);
   const [status, setStatus] = useState<LoadStatus>(initialData ? 'ready' : 'loading');
   const [loadError, setLoadError] = useState<LoadError | null>(null);
@@ -112,7 +117,7 @@ export function useWorkspaceState(projectId: string, initialData?: HydratedWorks
 
   const hasInitialData = initialData !== undefined;
   useEffect(() => {
-    if (hasInitialData) return;
+    if (hasInitialData || !enabled) return;
     let live = true;
     fetchWorkspace(projectId)
       .then((payload) => live && hydrate(payload))
@@ -124,7 +129,7 @@ export function useWorkspaceState(projectId: string, initialData?: HydratedWorks
     return () => {
       live = false;
     };
-  }, [projectId, hasInitialData, hydrate]);
+  }, [projectId, hasInitialData, enabled, hydrate]);
 
   const refreshWorkspace = useCallback(async () => {
     try {

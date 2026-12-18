@@ -27,8 +27,10 @@ export function StrategyLensSwitcher({
   fullWidth = false,
   className,
 }: StrategyLensSwitcherProps) {
-  // α and shortcut hints stay mounted (tests read them) but are revealed only on hover / focus.
-  const hint = 'opacity-0 transition-opacity group-hover/lens:opacity-100 group-focus-within/lens:opacity-100';
+  // α and shortcut hints stay mounted (tests read them) and reveal on hover/focus when the rail is wide;
+  // hidden from inline layout at narrow viewports (<sm) and inside the 340px desktop rail (xl+) to avoid overflow.
+  const hint =
+    'hidden items-center gap-1 opacity-0 transition-opacity group-hover/lens:opacity-100 group-focus-within/lens:opacity-100 sm:inline-flex xl:hidden';
   const onChangeRef = useRef(onChange);
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -60,15 +62,13 @@ export function StrategyLensSwitcher({
           value: id,
           label: (
             <>
-              <span>{config.label}</span>
-              <span className={cn('font-mono text-2xs tabular-nums text-fg-subtle', hint)} title={config.description}>
-                α={config.effortExponent.toFixed(1)}
+              <span title={config.description}>{config.label}</span>
+              <span className={hint}>
+                <span className="font-mono text-2xs tabular-nums text-fg-subtle" title={config.description}>
+                  α={config.effortExponent.toFixed(1)}
+                </span>
+                {enableShortcuts && <Kbd aria-hidden="true">{i + 1}</Kbd>}
               </span>
-              {enableShortcuts && (
-                <Kbd aria-hidden="true" className={hint}>
-                  {i + 1}
-                </Kbd>
-              )}
             </>
           ),
         };

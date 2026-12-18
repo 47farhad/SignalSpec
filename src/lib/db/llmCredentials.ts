@@ -14,6 +14,7 @@ import {
 import {
   deleteDoc,
   readDoc,
+  resumeProjectsForNewModel,
   runDocTransaction,
   TenantIsolationError,
   writeDoc,
@@ -175,6 +176,7 @@ export async function saveAccountVertexEntitlement(
     issuedAt,
     expiresAt,
   });
+  await resumeProjectsForNewModel(githubUserId, "VERTEX_EXPIRED");
 }
 
 /** Returns active account Vertex entitlement and, if expired, its expiration timestamp. */

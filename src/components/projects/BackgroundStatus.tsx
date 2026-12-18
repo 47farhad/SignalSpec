@@ -64,6 +64,13 @@ export function sourceLine(mode: ProcessingMode, credential: LLMCredentialMetada
   return credential ? `On · via your saved ${DEFAULT_PROVIDER_MODELS[credential.provider].label} key …${credential.keyLast4}` : 'On · via your saved key';
 }
 
+function resolveNextRunIso(background: WorkspaceBackgroundStatus): string | null {
+  if (background.nextRunAt) return background.nextRunAt;
+  if (!background.lastProcessedAt) return null;
+  const next = new Date(background.lastProcessedAt).getTime() + BACKGROUND_PROCESS_INTERVAL_MIN * 60_000;
+  return new Date(Math.max(next, Date.now())).toISOString();
+}
+
 export interface DescribeOptions {
   /** A "Process now" / rebuild stream is running in this tab. */
   activity?: 'process' | 'rebuild' | null;
@@ -137,13 +144,13 @@ export function describeBackground(
     };
   }
   if (pendingCount > 0) {
-    const next = lastProcessedAt ? new Date(lastProcessedAt).getTime() + BACKGROUND_PROCESS_INTERVAL_MIN * 60_000 : null;
+    const nextIso = resolveNextRunIso(background);
     return {
       phrase: `${pendingCount} queued`,
       tone: 'success',
       dot: true,
       spinner: false,
-      detail: next ? `Next check ~${formatClock(new Date(Math.max(next, Date.now())).toISOString())}.` : 'Next check soon.',
+      detail: nextIso ? `Next check ~${formatClock(nextIso)}.` : `Next check within ${BACKGROUND_PROCESS_INTERVAL_MIN} min.`,
       fix: 'process',
     };
   }
@@ -159,21 +166,37 @@ export function describeBackground(
 
 export type SidebarGlyph = { kind: 'danger' | 'spinner' | 'waiting' | 'unseen'; label: string; count?: number };
 
+export interface SidebarGlyphOptions {
+  /** True when a local interactive run (or observed background run) is in flight for this project. */
+  processing?: boolean;
+  /** Exact unseen state from the opened project's `SinceLastVisitBar`; when omitted, falls back to timestamps. */
+  hasUnseen?: boolean;
+}
+
 /** One glyph max per sidebar row: danger → spinner → waiting pill → unseen dot. */
 export function sidebarGlyph(
   project: { background?: WorkspaceBackgroundStatus; lastVisitAt?: string },
   mode: ProcessingMode,
+  options: SidebarGlyphOptions = {},
 ): SidebarGlyph | null {
   const background = project.background;
-  if (!background) return null;
-  if (background.state === 'paused') return { kind: 'danger', label: 'processing paused' };
-  if (background.state === 'processing' || background.state === 'rebuilding') return { kind: 'spinner', label: 'processing' };
-  if (mode === 'none' && background.pendingCount > 0) {
+  if (background?.state === 'paused') return { kind: 'danger', label: 'processing paused' };
+  if (options.processing || background?.state === 'processing' || background?.state === 'rebuilding') {
+    return { kind: 'spinner', label: 'processing' };
+  }
+  if (background && mode === 'none' && background.pendingCount > 0) {
     return { kind: 'waiting', label: `${plural(background.pendingCount, 'item')} waiting`, count: background.pendingCount };
   }
-  if (background.lastProcessedAt && project.lastVisitAt && background.lastProcessedAt > project.lastVisitAt) {
-    return { kind: 'unseen', label: 'new changes' };
-  }
+  const unseen =
+    options.hasUnseen !== undefined
+      ? options.hasUnseen
+      : Boolean(
+          background?.lastProcessedAt &&
+            project.lastVisitAt &&
+            background.lastProcessedCount > 0 &&
+            background.lastProcessedAt > project.lastVisitAt,
+        );
+  if (unseen) return { kind: 'unseen', label: 'new changes' };
   return null;
 }
 
@@ -253,18 +276,17 @@ export function BackgroundStatus({
     el.querySelector('summary')?.focus();
   }
 
+  const nextIso = resolveNextRunIso(background);
   const lastLine = background.lastProcessedAt
     ? `${formatClock(background.lastProcessedAt)} · ${plural(background.lastProcessedCount, 'item')}`
-    : '—';
-  const nextLine = background.lastProcessedAt
-    ? `~${formatClock(new Date(Math.max(new Date(background.lastProcessedAt).getTime() + BACKGROUND_PROCESS_INTERVAL_MIN * 60_000, Date.now())).toISOString())}`
-    : '—';
+    : 'Not yet';
+  const nextLine = nextIso ? `~${formatClock(nextIso)}` : `Within ${BACKGROUND_PROCESS_INTERVAL_MIN} min`;
   const healthy = !demo && mode !== 'none' && base.fix !== 'replace_key' && base.fix !== 'renew_vertex';
   const needsFix = base.fix === 'setup' || base.fix === 'replace_key' || base.fix === 'renew_vertex';
   const fixLabel = base.fix === 'replace_key' ? 'Replace key' : base.fix === 'renew_vertex' ? 'Renew Vertex AI' : 'Set up';
 
   return (
-    <details ref={detailsRef} className="relative" onKeyDown={onKeyDown}>
+    <details ref={detailsRef} className="sm:relative" onKeyDown={onKeyDown}>
       <summary
         aria-label={`Background processing: ${view.phrase}`}
         className={cn(
@@ -278,7 +300,7 @@ export function BackgroundStatus({
       <div
         role="region"
         aria-label="Background processing"
-        className="absolute left-0 top-full z-40 mt-1 flex w-[300px] max-w-[calc(100vw-2rem)] flex-col gap-2.5 rounded-paper bg-surface p-3 shadow-overlay"
+        className="absolute left-4 right-4 top-full z-40 mt-1 flex max-w-[calc(100vw-2rem)] flex-col gap-2.5 rounded-paper bg-surface p-3 shadow-overlay sm:left-0 sm:right-auto sm:w-[300px]"
       >
         <p className="text-[13px] font-medium text-fg">Background processing</p>
         <p className={cn('text-meta', view.tone === 'danger' ? 'text-danger' : 'text-fg-muted')}>{view.detail}</p>

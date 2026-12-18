@@ -16,6 +16,28 @@ const UNDO_VISIBLE_MS = 8000;
 const SEARCH_DEBOUNCE_MS = 250;
 const SUGGESTED_COUNT = 5;
 const LIMIT_TITLE = `A project can hold up to ${MAX_REPOS} repositories`;
+const GENERIC_REASONS = new Set(['Accessible repository', 'Recently updated']);
+const NAME_STOP_WORDS = new Set(['the', 'and', 'for', 'with', 'from', 'our', 'app', 'web']);
+
+/** Fallback name-based reason when the backend returned a generic reason (e.g. compact casing mismatch). */
+function nameMatchReason(projectName: string, repoFullName: string): string | null {
+  const shortName = repoFullName.includes('/') ? repoFullName.slice(repoFullName.indexOf('/') + 1) : repoFullName;
+  const compactProject = projectName.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const compactRepo = shortName.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (compactProject.length >= 2 && compactRepo.includes(compactProject)) {
+    return `Name matches “${projectName.trim()}”`;
+  }
+  const repoLower = shortName.toLowerCase();
+  const matched = [
+    ...new Set(
+      projectName
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((token) => token.length >= 3 && !NAME_STOP_WORDS.has(token) && repoLower.includes(token)),
+    ),
+  ].slice(0, 2);
+  return matched.length > 0 ? `Name matches ${matched.map((token) => `“${token}”`).join(', ')}` : null;
+}
 
 type Candidates = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: RepoSuggestionsResponse };
 
@@ -190,7 +212,10 @@ function SettingsBody({ project, onClose }: { project: ProjectDoc; onClose: () =
           {s.repo.archived && <Badge tone="neutral">Archived</Badge>}
         </div>
         <p className="truncate text-meta text-fg-subtle">
-          {showReason && s.reason ? s.reason : [s.repo.language, s.repo.updatedAt && `updated ${updatedAgo(s.repo.updatedAt)}`].filter(Boolean).join(' · ')}
+          {showReason
+            ? (s.reason && !GENERIC_REASONS.has(s.reason) ? s.reason : (nameMatchReason(project.name, s.repo.fullName) ?? s.reason)) ||
+              [s.repo.language, s.repo.updatedAt && `updated ${updatedAgo(s.repo.updatedAt)}`].filter(Boolean).join(' · ')
+            : [s.repo.language, s.repo.updatedAt && `updated ${updatedAgo(s.repo.updatedAt)}`].filter(Boolean).join(' · ')}
         </p>
       </div>
       <Button
@@ -346,22 +371,22 @@ function SettingsBody({ project, onClose }: { project: ProjectDoc; onClose: () =
                     </ul>
                   </div>
                 )}
-                {candidates.status === 'ready' && (
+                {candidates.status === 'ready' && others.length > 0 && (
                   <div>
                     <h3 className="text-meta font-medium text-fg-subtle">All repositories · {candidates.data.totalCandidates}</h3>
                     <ul aria-label="Your repositories" className="max-h-56 divide-y divide-line overflow-y-auto">
                       {others.map((s) => candidateRow(s, false))}
-                      {others.length === 0 && suggested.length === 0 && (
-                        <li className="py-2 text-meta text-fg-subtle">
-                          {searchPending
-                            ? 'Searching your repositories…'
-                            : q
-                              ? `No repositories match “${trimmedQuery}”.`
-                              : 'No more repositories to add.'}
-                        </li>
-                      )}
                     </ul>
                   </div>
+                )}
+                {candidates.status === 'ready' && others.length === 0 && suggested.length === 0 && (
+                  <p className="py-2 text-meta text-fg-subtle">
+                    {searchPending
+                      ? 'Searching your repositories…'
+                      : q
+                        ? `No repositories match “${trimmedQuery}”.`
+                        : 'No more repositories to add.'}
+                  </p>
                 )}
                 <p className="text-meta text-fg-subtle">
                   Can’t find a repo?{' '}

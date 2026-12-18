@@ -2548,6 +2548,29 @@ export async function updateWorkspaceBackground(
 }
 
 /**
+ * A newly available background model (saved key or Vertex entitlement) makes the owner's projects
+ * processable again: un-pause those paused for `pausedCode` and clear the tick's "no model" backoff.
+ */
+export async function resumeProjectsForNewModel(
+  githubUserId: string,
+  pausedCode: "KEY_INVALID" | "VERTEX_EXPIRED",
+): Promise<void> {
+  const projects = await listProjectsForUser(githubUserId);
+  await Promise.all(
+    projects.map((p) => {
+      const bg = p.background;
+      if (bg?.state === "paused" && bg.lastError?.code === pausedCode) {
+        return updateWorkspaceBackground(p.id, { state: "idle", lastError: null, retryAt: null, nextEligibleAt: null, skipReason: null });
+      }
+      if (bg?.skipReason === "no_model") {
+        return updateWorkspaceBackground(p.id, { nextEligibleAt: null, skipReason: null });
+      }
+      return undefined;
+    }),
+  );
+}
+
+/**
  * Atomically allocates contiguous monotonic sequence numbers for signal IDs
  * (`S-XX`) and/or issue IDs (`CL-XX`) on `workspaces/{workspaceId}`.
  */

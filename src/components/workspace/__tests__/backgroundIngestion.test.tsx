@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import type { HydratedWorkspacePayload, LLMCredentialMetadata } from '@/types/signalspec';
 import { createDemoDubWorkspaceSnapshot } from '@/data/demoDubWorkspace';
 import { WorkspaceShell } from '@/components/workspace/WorkspaceShell';
+import { ProjectsContext, type ProjectsContextValue } from '@/hooks/useProjects';
 
 const route = vi.hoisted(() => ({ issueId: 'CL-03' as string | undefined }));
 
@@ -24,12 +25,13 @@ const credential: LLMCredentialMetadata = {
 
 interface Harness {
   credential: LLMCredentialMetadata | null;
+  vertexEntitled?: boolean;
   workspace: HydratedWorkspacePayload;
   runResponse: () => Response;
   rebuildResponse: () => Response;
 }
 let h: Harness;
-const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+const calls: Array<{ method: string; url: string; body?: Record<string, unknown>; headers?: Record<string, string> }> = [];
 const posts = (suffix: string) => calls.filter((c) => c.method === 'POST' && c.url.endsWith(suffix));
 
 const sse = (...frames: Array<[string, unknown]>) =>
@@ -62,9 +64,18 @@ beforeEach(() => {
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = init?.method ?? 'GET';
-      calls.push({ method, url, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+      calls.push({
+        method,
+        url,
+        body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+        headers: init?.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers) ? init.headers : undefined,
+      });
       if (url === '/api/account/llm-key') return Response.json({ credential: h.credential });
-      if (url === '/api/billing/entitlement') return Response.json({ vertexEntitled: false });
+      if (url === '/api/billing/entitlement') {
+        return Response.json(
+          h.vertexEntitled ? { vertexEntitled: true, accountVertexEntitled: true, expiresAt: Date.UTC(2027, 0, 17) } : { vertexEntitled: false },
+        );
+      }
       if (url === `/api/workspaces/${PROJECT}`) return Response.json(h.workspace);
       if (url === `/api/projects/${PROJECT}/feedback`) return Response.json({ added: 1, duplicates: 0, pendingCount: 13 }, { status: 201 });
       if (url === '/api/signals/run') return h.runResponse();
@@ -108,10 +119,12 @@ describe('since your last visit', () => {
   it('summarises the demo sample in one bar with row markers, and opening an issue clears its own marker', async () => {
     await mountShell('demo-dub', createDemoDubWorkspaceSnapshot());
     const bar = screen.getByRole('region', { name: 'Since your last visit' });
+    expect(bar).toHaveTextContent('Since Mon 09:00');
     expect(bar).toHaveTextContent('9 new signals');
     expect(bar).toHaveTextContent('1 new issue');
     expect(bar).toHaveTextContent('#2 moved up');
     expect(bar).toHaveTextContent('+1 more');
+    expect(within(bar).getByRole('button', { name: 'Dismiss changes since your last visit' })).toHaveClass('size-6');
 
     expect(within(queueItem('CL-04')).getByText('New')).toBeInTheDocument();
     expect(within(queueItem('CL-01')).getByText(/\+4 signals/)).toBeInTheDocument();
@@ -148,6 +161,18 @@ describe('since your last visit', () => {
     h.workspace = liveProject({ sinceLastVisit: { since: '2026-12-15T14:02:00.000Z', newSignals: 0, newIssueIds: [], movedIssues: [], grownIssues: [] } });
     await mountShell();
     expect(screen.queryByRole('region', { name: 'Since your last visit' })).not.toBeInTheDocument();
+  });
+
+  it('formats since-last-visit as weekday + time within 7 days and MMM d when older', async () => {
+    const recent = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    h.workspace = liveProject({ sinceLastVisit: { since: recent, newSignals: 2, newIssueIds: [], movedIssues: [], grownIssues: [] } });
+    await mountShell();
+    expect(screen.getByRole('region', { name: 'Since your last visit' })).toHaveTextContent(/^Since [A-Z][a-z]{2} \d{2}:\d{2} ·/);
+    cleanup();
+
+    h.workspace = liveProject({ sinceLastVisit: { since: '2025-05-12T14:30:00.000Z', newSignals: 2, newIssueIds: [], movedIssues: [], grownIssues: [] } });
+    await mountShell();
+    expect(screen.getByRole('region', { name: 'Since your last visit' })).toHaveTextContent(/^Since May 12 ·/);
   });
 });
 
@@ -241,6 +266,58 @@ describe('header status and feedback panel', () => {
     expect(within(panel).getByRole('button', { name: 'Rebuild issues' })).toHaveAttribute('title', 'The demo project is read-only.');
     await user.click(within(panel).getByRole('radio', { name: 'Paste' }));
     expect(within(panel).getByRole('button', { name: 'Add to project' })).toBeDisabled();
+  });
+
+  it('with Vertex entitlement alone, Process now runs and sends X-LLM-Provider: vertex', async () => {
+    h.vertexEntitled = true;
+    const user = userEvent.setup();
+    await mountShell();
+    await screen.findByLabelText(/Background processing: 12 queued/);
+    const panel = await openFeedbackPanel(user);
+    await user.click(within(panel).getByRole('button', { name: 'Process now' }));
+
+    await waitFor(() => expect(posts('/api/signals/run')).toHaveLength(1));
+    expect(posts('/api/signals/run')[0].headers?.['X-LLM-Provider']).toBe('vertex');
+  });
+
+  it('syncs local processing state and unseen-bar visibility to ProjectsContext', async () => {
+    const setProjectProcessing = vi.fn();
+    const setProjectUnseen = vi.fn();
+    let resolveRun!: (res: Response) => void;
+    h.credential = credential;
+    h.workspace = liveProject({
+      sinceLastVisit: { since: '2026-12-15T14:02:00.000Z', newSignals: 2, newIssueIds: [], movedIssues: [], grownIssues: [] },
+    });
+    h.runResponse = (() => new Promise<Response>((resolve) => (resolveRun = resolve))) as unknown as () => Response;
+    const projects = {
+      auth: { status: 'ready', me: { authenticated: true, localBridgeEnabled: false, githubOAuthConfigured: true } },
+      projects: { status: 'ready', items: [] },
+      indexRuns: {},
+      hasCredentials: true,
+      repoGraphTarget: null,
+      closeRepoGraph: vi.fn(),
+      openSettings: vi.fn(),
+      setProjectProcessing,
+      setProjectUnseen,
+    } as unknown as ProjectsContextValue;
+
+    const user = userEvent.setup();
+    render(
+      <ProjectsContext.Provider value={projects}>
+        <WorkspaceShell projectId={PROJECT} initialData={h.workspace} />
+      </ProjectsContext.Provider>,
+    );
+    await waitFor(() => expect(setProjectUnseen).toHaveBeenLastCalledWith(PROJECT, true, '2026-12-18T09:00:00.000Z'));
+
+    await user.click(screen.getByRole('button', { name: 'Dismiss changes since your last visit' }));
+    await waitFor(() => expect(setProjectUnseen).toHaveBeenLastCalledWith(PROJECT, false, '2026-12-18T09:00:00.000Z'));
+
+    const panel = await openFeedbackPanel(user);
+    await user.click(within(panel).getByRole('button', { name: 'Process now' }));
+    await waitFor(() => expect(setProjectProcessing).toHaveBeenLastCalledWith(PROJECT, true));
+
+    resolveRun(sse(['complete', { workspaceId: PROJECT, summary: { totalSignals: 1, clusterCount: 1 } }]));
+    await waitFor(() => expect(setProjectProcessing).toHaveBeenLastCalledWith(PROJECT, false));
   });
 
   it('clicking "Renew Vertex AI" requests the key dialog on the Vertex tab', async () => {

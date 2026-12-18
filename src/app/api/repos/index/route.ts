@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { resolveInteractiveLLMContext } from "@/lib/ingest/helpers";
 import { INDEXER_VERSION, STAGE_0_LIMITS } from "@/lib/constants";
 import {
   buildRepoSnapshotKey,
@@ -26,7 +27,6 @@ import {
   generateStructuredObject,
   type LLMExecutionContext,
   MissingLLMKeyError,
-  resolveLLMExecutionContext,
   VertexPaymentRequiredError,
 } from "@/lib/llm/structuredClient";
 import {
@@ -328,7 +328,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   // 3. Pre-flight LLM credentials (BYOK headers or passcode fallback)
   let llmCtx: LLMExecutionContext;
   try {
-    llmCtx = await resolveLLMExecutionContext(req);
+    ({ ctx: llmCtx } = await resolveInteractiveLLMContext(req, ghSession?.githubUserId));
   } catch (err) {
     if (err instanceof ForbiddenConsumerOAuthTokenError) {
       return NextResponse.json(

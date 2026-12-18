@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { AuthMeResponse, ProjectDoc, ProjectRepoRef, RepoSuggestion } from '@/types/signalspec';
 import { ProjectsShell } from '@/components/projects/ProjectsShell';
 import { ProjectsIndex } from '@/components/projects/ProjectsIndex';
+import { ProjectSetupCard } from '@/components/projects/ProjectSetupCard';
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -181,15 +182,26 @@ describe('projects sidebar', () => {
     expect(plus).toHaveFocus();
   });
 
-  it('shows only the demo and a sign-in button when signed out', () => {
+  it('shows only the demo and a sign-in button when signed out without calling auth-gated endpoints', async () => {
     signedOut();
-    api({});
+    api({ 'GET /api/billing/entitlement': () => ({ vertexEntitled: false }) });
     mount();
     expect(within(sidebar()).queryByRole('region', { name: 'Your projects' })).not.toBeInTheDocument();
     expect(within(sidebar()).getByRole('region', { name: 'Demo project' })).toBeInTheDocument();
     const signIn = within(sidebar()).getByRole('link', { name: 'Sign in with GitHub' });
     expect(signIn).toHaveAttribute('href', '/api/auth/github/login?returnTo=%2Fprojects%2Fp1');
-    expect(fetchMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(within(sidebar()).getByRole('button', { name: /Add key/ })).toBeInTheDocument());
+    expect(sent('GET /api/projects')).toHaveLength(0);
+    expect(sent('GET /api/account/llm-key')).toHaveLength(0);
+  });
+
+  it('shows Vertex AI on the sidebar key button when cookie entitlement is active while signed out', async () => {
+    signedOut();
+    api({ 'GET /api/billing/entitlement': () => ({ vertexEntitled: true, expiresAt: Date.UTC(2027, 0, 17) }) });
+    mount();
+    expect(await within(sidebar()).findByRole('button', { name: /Vertex AI/ })).toBeInTheDocument();
+    expect(sent('GET /api/projects')).toHaveLength(0);
+    expect(sent('GET /api/account/llm-key')).toHaveLength(0);
   });
 
   it('offers a retry when the project list fails', async () => {
@@ -200,6 +212,61 @@ describe('projects sidebar', () => {
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByRole('link', { name: 'Billing revamp' })).toBeInTheDocument();
+  });
+
+  it('enables indexing and setup actions with Vertex entitlement alone and sends X-LLM-Provider: vertex', async () => {
+    const unindexed = project('p1', 'Billing revamp', [repo('acme/api', false)]);
+    api({
+      'GET /api/projects': () => ({ projects: [unindexed] }),
+      'GET /api/account/llm-key': () => ({ credential: null }),
+      'GET /api/billing/entitlement': () => ({ vertexEntitled: true, accountVertexEntitled: true, expiresAt: Date.UTC(2027, 0, 17) }),
+      'POST /api/repos/index': () => sseComplete(),
+    });
+    mount(
+      <ProjectSetupCard
+        projectId="p1"
+        repos={unindexed.repos}
+        hasRun={false}
+        background="On · via Vertex AI"
+        onOpenSettings={vi.fn()}
+        onAddFeedback={vi.fn()}
+      />,
+    );
+
+    const indexBtn = await within(sidebar()).findByRole('button', { name: 'Index' });
+    expect(screen.queryByRole('button', { name: 'Configure BYOK Key' })).not.toBeInTheDocument();
+    fireEvent.click(indexBtn);
+
+    await waitFor(() => expect(sent('POST /api/repos/index')).toHaveLength(1));
+    expect((sent('POST /api/repos/index')[0]?.headers as Record<string, string>)['X-LLM-Provider']).toBe('vertex');
+  });
+
+  it('prefers saved healthy key over Vertex by omitting X-LLM-Provider: vertex', async () => {
+    const unindexed = project('p1', 'Billing revamp', [repo('acme/api', false)]);
+    api({
+      'GET /api/projects': () => ({ projects: [unindexed] }),
+      'GET /api/account/llm-key': () => ({
+        credential: { provider: 'anthropic', keyLast4: 'a1b2', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+      }),
+      'GET /api/billing/entitlement': () => ({ vertexEntitled: true, accountVertexEntitled: true, expiresAt: Date.UTC(2027, 0, 17) }),
+      'POST /api/repos/index': () => sseComplete(),
+    });
+    mount();
+
+    fireEvent.click(await within(sidebar()).findByRole('button', { name: 'Index' }));
+    await waitFor(() => expect(sent('POST /api/repos/index')).toHaveLength(1));
+    expect((sent('POST /api/repos/index')[0]?.headers as Record<string, string>)['X-LLM-Provider']).toBeUndefined();
+  });
+
+  it('does not repeat SignalSpec or Projects headings inside the mobile drawer', async () => {
+    api({ 'GET /api/projects': () => ({ projects: [billing] }) });
+    mount();
+    await screen.findByRole('link', { name: 'Billing revamp' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open projects' }));
+    const drawer = screen.getByRole('dialog');
+    expect(within(drawer).getAllByText('SignalSpec')).toHaveLength(1);
+    expect(within(drawer).getAllByRole('heading', { name: 'Projects' })).toHaveLength(1);
   });
 
   it('collapses to an icon rail with [ and expands again', async () => {
@@ -415,6 +482,41 @@ describe('project settings', () => {
     await waitFor(() => expect(nav.push).toHaveBeenCalledWith('/projects'));
     expect(sent('DELETE /api/projects/p1')).toHaveLength(1);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Projects' })).toHaveFocus());
+  });
+
+  it('moves focus to the next project link after deleting a project when others remain', async () => {
+    const mobile = project('p2', 'Mobile app', [], '2026-01-01T00:00:00.000Z');
+    const d = await openSettings({
+      'GET /api/projects': () => ({ projects: [billing, mobile] }),
+      'DELETE /api/projects/p1': () => ({ deleted: true, id: 'p1' }),
+    });
+    fireEvent.click(d.getByRole('button', { name: 'Delete project' }));
+    const confirm = within(screen.getByRole('dialog', { name: 'Delete “Billing revamp”?' }));
+    fireEvent.click(confirm.getByRole('button', { name: 'Delete project' }));
+
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Mobile app' })).toHaveFocus());
+  });
+
+  it('prefers name-based reasons over generic ones on empty projects and hides the All repositories heading when empty', async () => {
+    const empty = project('p1', 'SignalSpec', []);
+    api({
+      'GET /api/projects': () => ({ projects: [empty] }),
+      'GET /api/repos/suggestions': () => ({
+        suggestions: [
+          suggestion('me/signalspec', 'Accessible repository'),
+          suggestion('me/other-repo', 'Recently updated'),
+        ],
+        totalCandidates: 2,
+      }),
+    });
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: 'Project settings for SignalSpec' }));
+    const d = within(await screen.findByRole('dialog', { name: 'Project settings' }));
+    const suggested = await d.findByRole('list', { name: 'Suggested repositories' });
+    expect(within(suggested).getByText('Name matches “SignalSpec”')).toBeInTheDocument();
+    expect(within(suggested).getByText('Recently updated')).toBeInTheDocument();
+    expect(d.queryByText(/All repositories/)).not.toBeInTheDocument();
   });
 
   it('guides the user when the GitHub App sees no repositories', async () => {
@@ -508,6 +610,7 @@ describe('project settings', () => {
     vi.useRealTimers();
 
     expect(await d.findByText('No repositories match “nonexistent”.')).toBeInTheDocument();
+    expect(d.queryByText(/All repositories/)).not.toBeInTheDocument();
     expect(d.getByRole('textbox', { name: 'Search your repositories' })).toBeInTheDocument();
   });
 });

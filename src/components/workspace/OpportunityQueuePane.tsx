@@ -34,6 +34,7 @@ export interface OpportunityQueuePaneProps {
   /** Changes processed since the user's last visit; `null` once dismissed. */
   sinceLastVisit?: SinceLastVisitSummary | null;
   onDismissSinceLastVisit?: () => void;
+  demo?: boolean;
   emptyState?: ReactNode;
 }
 
@@ -99,6 +100,7 @@ export function OpportunityQueuePane({
   onClusterAction,
   sinceLastVisit = null,
   onDismissSinceLastVisit,
+  demo = false,
   emptyState,
 }: OpportunityQueuePaneProps) {
   const clustersById = useMemo(() => new Map(clusters.map((c) => [c.id, c])), [clusters]);
@@ -152,7 +154,7 @@ export function OpportunityQueuePane({
           </span>
         </div>
         {sinceLastVisit && onDismissSinceLastVisit && (
-          <SinceLastVisitBar summary={sinceLastVisit} onSelectIssue={selectIssue} onDismiss={onDismissSinceLastVisit} />
+          <SinceLastVisitBar summary={sinceLastVisit} onSelectIssue={selectIssue} onDismiss={onDismissSinceLastVisit} demo={demo} />
         )}
         <StrategyLensSwitcher value={activeLens} onChange={onLensChange} fullWidth />
         <p aria-live="polite" className="text-meta text-fg-subtle">
