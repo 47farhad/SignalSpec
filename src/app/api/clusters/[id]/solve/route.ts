@@ -38,6 +38,7 @@ import {
 import {
   createOAuthGitHubProvider,
   createPublicGitHubProvider,
+  ensureFreshGitHubSession,
   GitHubApiError,
   GitHubReauthRequiredError,
   type RepoProvider,
@@ -48,6 +49,7 @@ import {
 } from "@/lib/repo/local";
 import { normalizeRepoPath } from "@/lib/repo/tierSelector";
 import {
+  attachGitHubSessionCookie,
   clearGitHubSessionCookie,
   InvalidPublicGitHubUrlError,
   readAnonSession,
@@ -633,6 +635,14 @@ export async function POST(
   const rawFilesByRepo: Array<{ repoFullName: string; file: RepoFileContent }> = [];
 
   try {
+    if (targetsWithSource.some((t) => t.source === "oauth") && currentSession) {
+      const ensured = await ensureFreshGitHubSession(currentSession);
+      if (ensured.refreshed) {
+        currentSession = ensured.session;
+        refreshedSession = ensured.session;
+      }
+    }
+
     for (const item of targetsWithSource) {
       let provider: RepoProvider;
       if (item.source === "public") {
@@ -661,9 +671,12 @@ export async function POST(
     }
   } catch (err) {
     if (err instanceof InvalidPublicGitHubUrlError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: 400 },
+      return attachGitHubSessionCookie(
+        NextResponse.json(
+          { error: err.message, code: err.code },
+          { status: 400 },
+        ),
+        refreshedSession,
       );
     }
     if (err instanceof GitHubReauthRequiredError) {
@@ -675,25 +688,34 @@ export async function POST(
       return res;
     }
     if (err instanceof GitHubApiError) {
-      return NextResponse.json(
-        { error: redactSecrets(err.message), code: err.code },
-        { status: err.status >= 400 && err.status < 600 ? err.status : 502 },
+      return attachGitHubSessionCookie(
+        NextResponse.json(
+          { error: redactSecrets(err.message), code: err.code },
+          { status: err.status >= 400 && err.status < 600 ? err.status : 502 },
+        ),
+        refreshedSession,
       );
     }
     if (err instanceof LocalRepoProviderError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: err.status },
+      return attachGitHubSessionCookie(
+        NextResponse.json(
+          { error: err.message, code: err.code },
+          { status: err.status },
+        ),
+        refreshedSession,
       );
     }
-    return NextResponse.json(
-      {
-        error: redactSecrets(
-          err instanceof Error ? err.message : "Failed to fetch repository source files.",
-        ),
-        code: "REPO_FILES_FETCH_ERROR",
-      },
-      { status: 502 },
+    return attachGitHubSessionCookie(
+      NextResponse.json(
+        {
+          error: redactSecrets(
+            err instanceof Error ? err.message : "Failed to fetch repository source files.",
+          ),
+          code: "REPO_FILES_FETCH_ERROR",
+        },
+        { status: 502 },
+      ),
+      refreshedSession,
     );
   }
 
@@ -871,7 +893,22 @@ export async function POST(
         createdAt: new Date().toISOString(),
       };
 
-      await saveSolutionSet(workspaceId, solutionSetDoc);
+      try {
+        await saveSolutionSet(workspaceId, solutionSetDoc);
+      } catch (err) {
+        if (err instanceof WorkspaceNotFoundError) {
+          emit({
+            event: "error",
+            data: {
+              code: "PROJECT_DELETED",
+              message: "This project was deleted while generating solutions.",
+              retryable: false,
+            },
+          });
+          return;
+        }
+        throw err;
+      }
 
       emit({
         event: "stage_complete",

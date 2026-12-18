@@ -1,7 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { addRepoToProject, removeRepoFromProject } from "@/lib/db/firestore";
-import type { ProjectResponse } from "@/types/signalspec";
+import {
+  addRepoToProject,
+  getProjectForUser,
+  removeRepoFromProject,
+} from "@/lib/db/firestore";
+import {
+  GitHubApiError,
+  GitHubReauthRequiredError,
+  resolveGitHubRepoMetadata,
+} from "@/lib/repo/github";
+import {
+  attachGitHubSessionCookie,
+  clearGitHubSessionCookie,
+  redactSecrets,
+} from "@/lib/security/crypto";
+import type { GitHubSessionPayload, ProjectResponse } from "@/types/signalspec";
 import {
   mapProjectError,
   normalizeProjectRepoInput,
@@ -52,19 +66,77 @@ export async function POST(
     );
   }
 
+  let refreshedSession: GitHubSessionPayload | null = null;
+
   try {
     const normalized = normalizeProjectRepoInput(parsed.data);
+    // Verify project ownership before calling GitHub.
+    await getProjectForUser(id, auth.session.githubUserId);
+
+    if (normalized.repoSource === "public" || normalized.repoSource === "oauth") {
+      try {
+        const resolved = await resolveGitHubRepoMetadata({
+          repoFullName: normalized.repoFullName,
+          repoSource: normalized.repoSource,
+          session: auth.session,
+          onSessionRefreshed: (updated) => {
+            refreshedSession = updated;
+          },
+        });
+        normalized.repoFullName = resolved.fullName;
+        normalized.defaultBranch = resolved.defaultBranch;
+      } catch (err) {
+        if (err instanceof GitHubReauthRequiredError) {
+          const res = NextResponse.json(
+            { error: err.message, code: err.code },
+            { status: 401 },
+          );
+          clearGitHubSessionCookie(res);
+          return res;
+        }
+        if (err instanceof GitHubApiError) {
+          return attachGitHubSessionCookie(
+            NextResponse.json(
+              { error: redactSecrets(err.message), code: err.code },
+              { status: err.status === 404 ? 404 : 502 },
+            ),
+            refreshedSession,
+          );
+        }
+        return attachGitHubSessionCookie(
+          NextResponse.json(
+            {
+              error: redactSecrets(
+                err instanceof Error
+                  ? err.message
+                  : "Failed to verify repository with GitHub.",
+              ),
+              code: "GITHUB_LOOKUP_FAILED",
+            },
+            { status: 502 },
+          ),
+          refreshedSession,
+        );
+      }
+    }
+
     const project = await addRepoToProject(
       id,
       auth.session.githubUserId,
       normalized,
     );
-    return NextResponse.json<ProjectResponse>({ project });
+    return attachGitHubSessionCookie(
+      NextResponse.json<ProjectResponse>({ project }),
+      refreshedSession,
+    );
   } catch (err) {
-    return mapProjectError(
-      err,
-      "Failed to add repository to project.",
-      "PROJECT_ADD_REPO_FAILED",
+    return attachGitHubSessionCookie(
+      mapProjectError(
+        err,
+        "Failed to add repository to project.",
+        "PROJECT_ADD_REPO_FAILED",
+      ),
+      refreshedSession,
     );
   }
 }

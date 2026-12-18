@@ -13,6 +13,7 @@ import {
   ProjectRepoLimitError,
   ProjectRepoNotFoundError,
   ProjectValidationError,
+  recordProjectVisit,
   removeRepoFromProject,
   renameProject,
   resetMemoryDbForTests,
@@ -22,6 +23,7 @@ import {
   saveSolutionSet,
   TenantIsolationError,
   updateWorkspaceFields,
+  updateWorkspaceRepoSnapshot,
   WorkspaceForbiddenError,
   WorkspaceNotFoundError,
 } from "@/lib/db/firestore";
@@ -293,6 +295,10 @@ describe("db/firestore — multi-repo project CRUD & tenant isolation", () => {
       markdownSnapshot: "# spec",
       updatedAt: new Date().toISOString(),
     });
+    await recordProjectVisit(proj.id, { githubUserId: "u_alice" });
+    expect(
+      listMemoryDbPathsForTests().some((p) => p === `users/u_alice/projectVisits/${proj.id}`),
+    ).toBe(true);
 
     await deleteProject(proj.id, "u_alice");
 
@@ -353,5 +359,182 @@ describe("db/firestore — multi-repo project CRUD & tenant isolation", () => {
     await expect(
       getHydratedWorkspace(proj.id, { githubUserId: "u_alice" }),
     ).rejects.toThrow(TenantIsolationError);
+  });
+
+  it("runs concurrent repo mutations transactionally without resurrecting removed repos and invokes db.runTransaction", async () => {
+    const proj = await createProject({
+      githubUserId: "u_alice",
+      name: "Core",
+      repos: [{ repoFullName: "acme/api", repoSource: "oauth" }],
+    });
+
+    // Concurrent add + rename + add never lose writes
+    await Promise.all([
+      addRepoToProject(proj.id, "u_alice", { repoFullName: "acme/web", repoSource: "public" }),
+      renameProject(proj.id, "u_alice", "Core v2"),
+      addRepoToProject(proj.id, "u_alice", { repoFullName: "acme/worker", repoSource: "oauth" }),
+    ]);
+
+    const afterConcurrent = await getProjectForUser(proj.id, "u_alice");
+    expect(afterConcurrent.name).toBe("Core v2");
+    expect(afterConcurrent.repos.map((r) => r.repoFullName).sort()).toEqual([
+      "acme/api",
+      "acme/web",
+      "acme/worker",
+    ]);
+
+    // Removing a repo and completing an in-flight snapshot update must not resurrect it
+    const [removed, snapResult] = await Promise.all([
+      removeRepoFromProject(proj.id, "u_alice", "acme/worker"),
+      updateWorkspaceRepoSnapshot(
+        proj.id,
+        "acme/worker",
+        "users/u_alice/repoSnapshots/acme__worker__sha__v1",
+      ),
+    ]);
+    expect(removed.repos.map((r) => r.repoFullName)).not.toContain("acme/worker");
+    expect(snapResult.updated).toBe(false);
+    expect(snapResult.workspace.repos.map((r) => r.repoFullName)).not.toContain(
+      "acme/worker",
+    );
+
+    // saveSignalRun and saveSolutionSet reject deleted projects and write zero orphan docs
+    await deleteProject(proj.id, "u_alice");
+    await expect(saveSignalRun(proj.id, makeRun())).rejects.toThrow(
+      WorkspaceNotFoundError,
+    );
+    await expect(
+      saveSolutionSet(proj.id, {
+        clusterId: "CL-01",
+        clusterFingerprint: "fp_orphan",
+        repoSnapshotPath: "publicRepoSnapshots/x",
+        options: [],
+        decisionGates: [],
+        baseSpecDraft: {
+          problemStatement: "p",
+          inScopeByTier: {},
+          baseNonGoals: [],
+          edgeCases: [],
+          baseAcceptanceCriteria: [],
+          baseExecutionContract: [],
+        },
+        createdAt: new Date().toISOString(),
+      }),
+    ).rejects.toThrow(WorkspaceNotFoundError);
+    expect(
+      listMemoryDbPathsForTests().filter((p) => p.includes(proj.id)),
+    ).toEqual([]);
+
+    // Real Firestore path delegates through db.runTransaction
+    const fakeDocs = new Map<string, Record<string, unknown>>([
+      [
+        "workspaces/prj_tx",
+        {
+          id: "prj_tx",
+          ownerType: "github",
+          ownerId: "u_alice",
+          name: "Before",
+          repos: [],
+          repoSource: "oauth",
+          repoFullName: "",
+          repoSnapshotPath: null,
+          activeLens: "balanced",
+          expiresAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    ]);
+    const runTransactionSpy = vi.fn(
+      async (cb: (tx: unknown) => Promise<unknown>) =>
+        cb({
+          get: async (ref: { path: string }) => ({
+            exists: fakeDocs.has(ref.path),
+            data: () => fakeDocs.get(ref.path),
+          }),
+          set: (ref: { path: string }, data: Record<string, unknown>) => {
+            fakeDocs.set(ref.path, data);
+          },
+          delete: (ref: { path: string }) => {
+            fakeDocs.delete(ref.path);
+          },
+        }),
+    );
+    const prevClient = globalThis.__signalspecFirestoreClient;
+    process.env.GOOGLE_CLOUD_PROJECT = "signalspec-test";
+    globalThis.__signalspecFirestoreClient = {
+      doc: (path: string) => ({ path }),
+      runTransaction: runTransactionSpy,
+    } as unknown as typeof globalThis.__signalspecFirestoreClient;
+    try {
+      const renamed = await renameProject("prj_tx", "u_alice", "After");
+      expect(renamed.name).toBe("After");
+      expect(runTransactionSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      delete process.env.GOOGLE_CLOUD_PROJECT;
+      globalThis.__signalspecFirestoreClient = prevClient;
+    }
+  });
+
+  it("computes feedbackBytesUsed from latest run UTF-8 rawInputTruncated (0 when none)", async () => {
+    const proj = await createProject({
+      githubUserId: "u_alice",
+      name: "Bytes",
+    });
+    const emptyHydrated = await getHydratedWorkspace(proj.id, {
+      githubUserId: "u_alice",
+    });
+    expect(emptyHydrated.feedbackBytesUsed).toBe(0);
+
+    const run = makeRun();
+    run.rawInputTruncated = "Hello café 🚀";
+    await saveSignalRun(proj.id, run);
+
+    const hydrated = await getHydratedWorkspace(proj.id, {
+      githubUserId: "u_alice",
+    });
+    expect(hydrated.feedbackBytesUsed).toBe(
+      Buffer.byteLength("Hello café 🚀", "utf8"),
+    );
+  });
+
+  it("attaches caller lastVisitAt to listProjectsForUser via a single batch read", async () => {
+    const p1 = await createProject({ githubUserId: "1001", name: "Visited" });
+    const p2 = await createProject({ githubUserId: "1001", name: "Unvisited" });
+    const visit = await recordProjectVisit(p1.id, { githubUserId: "1001" });
+
+    const listed = await listProjectsForUser("1001");
+    expect(listed.find((p) => p.id === p1.id)?.lastVisitAt).toBe(visit.lastVisitAt);
+    expect(listed.find((p) => p.id === p2.id)?.lastVisitAt).toBeUndefined();
+
+    // Real Firestore path uses a single db.getAll(...) call (no N+1)
+    const getAllSpy = vi.fn(async (...refs: Array<{ path: string }>) =>
+      refs.map((ref) => ({
+        exists: ref.path.endsWith(`/${p1.id}`),
+        data: () => ({ projectId: p1.id, lastVisitAt: "2026-12-18T12:00:00.000Z" }),
+      })),
+    );
+    const prevClient = globalThis.__signalspecFirestoreClient;
+    process.env.GOOGLE_CLOUD_PROJECT = "signalspec-test";
+    globalThis.__signalspecFirestoreClient = {
+      collection: () => ({
+        where: () => ({
+          where: () => ({
+            get: async () => ({ docs: [{ data: () => p1 }, { data: () => p2 }] }),
+          }),
+        }),
+      }),
+      doc: (path: string) => ({ path }),
+      getAll: getAllSpy,
+    } as unknown as typeof globalThis.__signalspecFirestoreClient;
+    try {
+      const fsListed = await listProjectsForUser("1001");
+      expect(getAllSpy).toHaveBeenCalledTimes(1);
+      expect(fsListed.find((p) => p.id === p1.id)?.lastVisitAt).toBe("2026-12-18T12:00:00.000Z");
+      expect(fsListed.find((p) => p.id === p2.id)?.lastVisitAt).toBeUndefined();
+    } finally {
+      delete process.env.GOOGLE_CLOUD_PROJECT;
+      globalThis.__signalspecFirestoreClient = prevClient;
+    }
   });
 });

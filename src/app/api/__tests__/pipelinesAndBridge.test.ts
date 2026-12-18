@@ -10,6 +10,7 @@ import {
   STAGE_1_LIMITS,
 } from "@/lib/constants";
 import {
+  applyWorkspaceOverrides,
   createWorkspace,
   getHydratedWorkspace,
   listMemoryDbPathsForTests,
@@ -48,6 +49,7 @@ import { POST as solveClusterPost } from "@/app/api/clusters/[id]/solve/route";
 import { POST as localBridgeLaunchPost } from "@/app/api/local-bridge/launch/route";
 import { POST as indexRepoPost } from "@/app/api/repos/index/route";
 import { POST as runSignalsPost } from "@/app/api/signals/run/route";
+import { POST as syncSourcesPost } from "@/app/api/sources/sync/route";
 
 // ============================================================================
 // Helpers
@@ -1216,5 +1218,304 @@ describe("POST /api/local-bridge/launch — All 4 Security Guardrails", () => {
     };
     expect(enoentBody.launched).toBe(false);
     expect(enoentBody.message).toContain("claude CLI not found on PATH");
+  });
+});
+
+// ============================================================================
+// Suite 3: Incremental Feedback Processing, Deduplication & Sources
+// ============================================================================
+
+describe("POST /api/signals/run — Incremental Accumulation", () => {
+  const originalEnv = { ...process.env };
+  const tempDirs: string[] = [];
+
+  beforeEach(() => {
+    resetMemoryDbForTests();
+    setMockStructuredGeneratorForTests(null);
+    vi.restoreAllMocks();
+  });
+
+  afterEach(async () => {
+    setMockStructuredGeneratorForTests(null);
+    vi.restoreAllMocks();
+    process.env = { ...originalEnv };
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function setupIndexedWorkspace() {
+    const tempRepo = await createTempLocalRepo();
+    tempDirs.push(tempRepo);
+    process.env.TARGET_REPO_DIR = tempRepo;
+
+    const anon = createAnonSessionPayload();
+    const cookie = makeCookieHeader({
+      [SESSION_COOKIES.ANON_SESSION_COOKIE]: encryptPayload(anon),
+    });
+    const ws = await createWorkspace({
+      ownerType: "anon",
+      ownerId: anon.anonSessionId,
+      repoSource: "local",
+      repoFullName: `local/${path.basename(tempRepo)}`,
+    });
+
+    setMockStructuredGeneratorForTests(async <T>() => {
+      return {
+        moduleMap: [
+          {
+            id: "workspace-invites",
+            name: "Workspace Invites",
+            layer: "backend",
+            paths: ["src/app/api/invites/route.ts"],
+            responsibility: "Handles invites.",
+          },
+        ],
+        dataModelSummary: "Workspace and Invite tables.",
+        architecturalGuardrails: [],
+        productCapabilityMap: {
+          productSummary: "Invite tool.",
+          currentCapabilities: [],
+          explicitNonCapabilities: [],
+        },
+      } as T;
+    });
+
+    const idxRes = await indexRepoPost(
+      createJsonRequest(
+        "http://127.0.0.1:3000/api/repos/index",
+        { workspaceId: ws.id, repoSource: "local" },
+        { ...VALID_BYOK_HEADERS, cookie },
+      ),
+    );
+    await readSSEEvents(idxRes);
+    return { ws, anon, cookie };
+  }
+
+  it("accumulates incrementally across two runs without re-extracting old items, preserves signal overrides, and skips duplicates", async () => {
+    const { ws, anon, cookie } = await setupIndexedWorkspace();
+
+    const quoteA = "Invites expire before teammates can accept them.";
+    const quoteB = "CSV export times out above five thousand rows.";
+    let llmCalls = 0;
+
+    setMockStructuredGeneratorForTests(async <T>(args: { stage?: string; prompt: string }) => {
+      llmCalls++;
+      if (args.stage === "stage_1_extract") {
+        const signals = [];
+        if (args.prompt.includes(quoteA)) {
+          signals.push({
+            id: "S-01",
+            verbatimQuote: quoteA,
+            authorId: "alice@acme.io",
+            segment: "default",
+            sourceLabel: "Intercom",
+            type: "workflow_friction",
+            sentiment: "frustrated",
+            capabilityRelation: "bug_in_existing_flow",
+            mappedModules: ["src/app/api/invites/route.ts"],
+          });
+        }
+        if (args.prompt.includes(quoteB)) {
+          signals.push({
+            id: "S-01",
+            verbatimQuote: quoteB,
+            authorId: "bob@globex.io",
+            segment: "enterprise",
+            sourceLabel: "Zendesk",
+            type: "blocker",
+            sentiment: "blocked",
+            capabilityRelation: "bug_in_existing_flow",
+            mappedModules: ["src/app/api/invites/route.ts"],
+          });
+        }
+        return { signals } as T;
+      }
+      if (args.stage === "stage_2_cluster") {
+        return {
+          clusters: [
+            {
+              id: "CL-01",
+              slug: "invites-and-exports",
+              title: "Invites and exports",
+              summary: "Combined feedback cluster.",
+              signalIds: ["S-01"],
+              mappedModules: ["src/app/api/invites/route.ts"],
+              dominantCapabilityRelation: "bug_in_existing_flow",
+              contradiction: null,
+            },
+          ],
+        } as T;
+      }
+      if (args.stage === "stage_2_assign") {
+        return {
+          assignments: [{ signalId: "S-02", issueId: "CL-01" }],
+          newIssues: [],
+        } as T;
+      }
+      throw new Error(`Unexpected stage ${args.stage}`);
+    });
+
+    // Run 1: quoteA
+    const res1 = await runSignalsPost(
+      createJsonRequest(
+        "http://127.0.0.1:3000/api/signals/run",
+        { workspaceId: ws.id, rawText: quoteA },
+        { ...VALID_BYOK_HEADERS, cookie },
+      ),
+    );
+    expect(res1.status).toBe(200);
+    const events1 = await readSSEEvents(res1);
+    const run1 = (
+      events1.find(
+        (e) => e.event === "stage_complete" && e.data.stage === "stage_2",
+      ) as Extract<SSEEvent, { event: "stage_complete" }>
+    ).data.payload as SignalRunDoc;
+    expect(run1.signalUnits.map((s) => s.id)).toEqual(["S-01"]);
+    expect(llmCalls).toBe(2);
+
+    // Apply a user override to S-01 before Run 2
+    await applyWorkspaceOverrides(
+      ws.id,
+      { anonSessionId: anon.anonSessionId },
+      { signalOverrides: { "S-01": { type: "churn_risk", segment: "enterprise" } } },
+    );
+
+    // Run 2: quoteB -> incrementally assigned as S-02 without touching S-01 override
+    const res2 = await runSignalsPost(
+      createJsonRequest(
+        "http://127.0.0.1:3000/api/signals/run",
+        { workspaceId: ws.id, rawText: quoteB },
+        { ...VALID_BYOK_HEADERS, cookie },
+      ),
+    );
+    expect(res2.status).toBe(200);
+    const events2 = await readSSEEvents(res2);
+    const run2 = (
+      events2.find(
+        (e) => e.event === "stage_complete" && e.data.stage === "stage_2",
+      ) as Extract<SSEEvent, { event: "stage_complete" }>
+    ).data.payload as SignalRunDoc;
+    expect(run2.signalUnits.map((s) => s.id)).toEqual(["S-01", "S-02"]);
+    expect(run2.signalUnits[0].type).toBe("churn_risk");
+    expect(run2.signalUnits[0].segment).toBe("enterprise");
+    expect(run2.signalUnits[0].userOverrides).toEqual({
+      type: "churn_risk",
+      segment: "enterprise",
+    });
+    expect(llmCalls).toBe(4);
+
+    // Run 3: identical feedback (quoteB already stored) -> 0 extra LLM calls
+    const res3 = await runSignalsPost(
+      createJsonRequest(
+        "http://127.0.0.1:3000/api/signals/run",
+        { workspaceId: ws.id, rawText: quoteB },
+        { ...VALID_BYOK_HEADERS, cookie },
+      ),
+    );
+    const events3 = await readSSEEvents(res3);
+    const stage2Cached = events3.find(
+      (e) => e.event === "stage_complete" && e.data.stage === "stage_2",
+    ) as Extract<SSEEvent, { event: "stage_complete" }>;
+    const completeCached = events3.find(
+      (e) => e.event === "complete",
+    ) as Extract<SSEEvent, { event: "complete" }>;
+    expect(stage2Cached.data.cacheHit).toBe(true);
+    expect(completeCached.data.summary.cacheHit).toBe(true);
+    expect(llmCalls).toBe(4);
+
+    // Single oversized submission returns 413 without altering existing signals
+    const oversized = await runSignalsPost(
+      createJsonRequest(
+        "http://127.0.0.1:3000/api/signals/run",
+        {
+          workspaceId: ws.id,
+          rawText: "X".repeat(STAGE_1_LIMITS.MAX_RAW_INPUT_BYTES + 1),
+        },
+        { ...VALID_BYOK_HEADERS, cookie },
+      ),
+    );
+    expect(oversized.status).toBe(413);
+    const after413 = await getHydratedWorkspace(ws.id, {
+      anonSessionId: anon.anonSessionId,
+    });
+    expect(after413.latestRun?.signalUnits.map((s) => s.id)).toEqual(["S-01", "S-02"]);
+  });
+
+  it("retains multiple submissions exceeding 150 KB combined (per-submission 150 KB cap stays)", async () => {
+    const { ws, anon, cookie } = await setupIndexedWorkspace();
+
+    const item1 = `OLD_ITEM_MARKER ${"a".repeat(60_000)}`;
+    const item2 = `MID_ITEM_MARKER ${"b".repeat(60_000)}`;
+    const item3 = `NEW_ITEM_MARKER ${"c".repeat(60_000)}`;
+
+    setMockStructuredGeneratorForTests(async <T>(args: { stage?: string }) => {
+      if (args.stage === "stage_1_extract") return { signals: [] } as T;
+      return { clusters: [] } as T;
+    });
+
+    const res1 = await runSignalsPost(
+      createJsonRequest(
+        "http://127.0.0.1:3000/api/signals/run",
+        { workspaceId: ws.id, rawText: `${item1}\n\n${item2}` },
+        { ...VALID_BYOK_HEADERS, cookie },
+      ),
+    );
+    expect(res1.status).toBe(200);
+    await readSSEEvents(res1);
+
+    const res2 = await runSignalsPost(
+      createJsonRequest(
+        "http://127.0.0.1:3000/api/signals/run",
+        { workspaceId: ws.id, rawText: item3 },
+        { ...VALID_BYOK_HEADERS, cookie },
+      ),
+    );
+    expect(res2.status).toBe(200);
+    await readSSEEvents(res2);
+
+    const hydrated = await getHydratedWorkspace(ws.id, {
+      anonSessionId: anon.anonSessionId,
+    });
+    expect(hydrated.storedCount).toBe(3);
+    expect(hydrated.pendingCount).toBe(0);
+    expect(hydrated.feedbackBytesUsed).toBeGreaterThan(STAGE_1_LIMITS.MAX_RAW_INPUT_BYTES);
+  });
+
+  it("processes synced feedback sources inbox items when run with no inline payload", async () => {
+    const { ws, anon, cookie } = await setupIndexedWorkspace();
+
+    setMockStructuredGeneratorForTests(async <T>(args: { stage?: string }) => {
+      if (args.stage === "stage_1_extract") return { signals: [] } as T;
+      return { clusters: [] } as T;
+    });
+
+    const syncRes = await syncSourcesPost(
+      createJsonRequest(
+        "http://127.0.0.1:3000/api/sources/sync",
+        { workspaceId: ws.id, sourceIds: ["intercom-support"] },
+        { cookie },
+      ),
+    );
+    expect(syncRes.status).toBe(200);
+    const syncBody = (await syncRes.json()) as { syncedCount: number };
+    expect(syncBody.syncedCount).toBeGreaterThan(0);
+
+    const runRes = await runSignalsPost(
+      createJsonRequest(
+        "http://127.0.0.1:3000/api/signals/run",
+        { workspaceId: ws.id },
+        { ...VALID_BYOK_HEADERS, cookie },
+      ),
+    );
+    expect(runRes.status).toBe(200);
+    await readSSEEvents(runRes);
+
+    const hydrated = await getHydratedWorkspace(ws.id, {
+      anonSessionId: anon.anonSessionId,
+    });
+    expect(hydrated.storedCount).toBe(syncBody.syncedCount);
+    expect(hydrated.pendingCount).toBe(0);
   });
 });

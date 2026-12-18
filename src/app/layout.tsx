@@ -14,9 +14,9 @@ const display = Newsreader({
 const mono = JetBrains_Mono({ subsets: ['latin'], variable: '--font-mono', display: 'swap' });
 
 export const metadata: Metadata = {
-  title: 'SignalSpec — Codebase-aware product decisions & executable specs',
+  title: 'SignalSpec — Build what your customers keep asking for',
   description:
-    'Turn raw customer evidence into deterministic priorities, verified file paths, and executable specs for your coding agent or engineer.',
+    'SignalSpec reads your customer feedback alongside your code, tells you which problem to solve next, and writes the spec your coding agent needs to ship it.',
 };
 
 export const viewport: Viewport = {

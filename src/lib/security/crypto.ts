@@ -3,6 +3,7 @@
  *
  * Server-only module implementing:
  *  - AES-256-GCM versioned payload encryption (`v1.<iv>.<tag>.<ciphertext>`)
+ *  - AES-256-GCM at-rest encryption for opt-in saved BYOK keys (HKDF-derived key, owner-bound AAD)
  *  - Encrypted HttpOnly cookie helpers for GitHub App OAuth & anonymous Path B sessions
  *  - Constant-time bearer token verification for dev-only Local Agent Bridge
  *  - Strict SSRF-safe public GitHub repository URL parser
@@ -120,23 +121,16 @@ export function resolveEncryptionKey(keyHexOverride?: string): Buffer {
   return crypto.createHash("sha256").update(DEV_FALLBACK_KEY_SEED, "utf8").digest();
 }
 
-/**
- * Encrypts an arbitrary JSON-serializable payload using AES-256-GCM with a fresh
- * 12-byte random IV and 16-byte authentication tag.
- *
- * Format: `v1.<ivB64Url>.<tagB64Url>.<cipherB64Url>`
- */
-export function encryptPayload<T>(
-  payload: T,
-  keyHexOverride?: string,
-): string {
-  const key = resolveEncryptionKey(keyHexOverride);
+/** Seals bytes as `v1.<iv>.<tag>.<ciphertext>` with AES-256-GCM, a fresh 12-byte IV and optional AAD. */
+function sealBytes(key: Buffer, plaintext: Buffer, aad?: Buffer): string {
   const iv = crypto.randomBytes(IV_BYTE_LENGTH);
   const cipher = crypto.createCipheriv(AES_ALGORITHM, key, iv, {
     authTagLength: AUTH_TAG_BYTE_LENGTH,
   });
+  if (aad) {
+    cipher.setAAD(aad);
+  }
 
-  const plaintext = Buffer.from(JSON.stringify(payload), "utf8");
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const authTag = cipher.getAuthTag();
 
@@ -148,18 +142,8 @@ export function encryptPayload<T>(
   ].join(".");
 }
 
-/**
- * Decrypts and authenticates a versioned AES-256-GCM token.
- * Returns `null` on any malformed token, tampered IV/tag/ciphertext, or key mismatch,
- * without leaking plaintext or sensitive error details.
- */
-export function decryptPayload<T>(
-  sealed: string,
-  keyHexOverride?: string,
-): T | null {
-  // Let production misconfiguration surface immediately rather than silently failing.
-  const key = resolveEncryptionKey(keyHexOverride);
-
+/** Opens a `sealBytes` token; returns `null` on any malformed, tampered, AAD- or key-mismatched input. */
+function openBytes(key: Buffer, sealed: string, aad?: Buffer): Buffer | null {
   if (typeof sealed !== "string" || sealed.length === 0) {
     return null;
   }
@@ -200,16 +184,104 @@ export function decryptPayload<T>(
       authTagLength: AUTH_TAG_BYTE_LENGTH,
     });
     decipher.setAuthTag(authTag);
+    if (aad) {
+      decipher.setAAD(aad);
+    }
 
-    const plaintext = Buffer.concat([
-      decipher.update(ciphertext),
-      decipher.final(),
-    ]);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } catch {
+    return null;
+  }
+}
 
+/**
+ * Encrypts an arbitrary JSON-serializable payload using AES-256-GCM with a fresh
+ * 12-byte random IV and 16-byte authentication tag.
+ *
+ * Format: `v1.<ivB64Url>.<tagB64Url>.<cipherB64Url>`
+ */
+export function encryptPayload<T>(
+  payload: T,
+  keyHexOverride?: string,
+): string {
+  return sealBytes(
+    resolveEncryptionKey(keyHexOverride),
+    Buffer.from(JSON.stringify(payload), "utf8"),
+  );
+}
+
+/**
+ * Decrypts and authenticates a versioned AES-256-GCM token.
+ * Returns `null` on any malformed token, tampered IV/tag/ciphertext, or key mismatch,
+ * without leaking plaintext or sensitive error details.
+ */
+export function decryptPayload<T>(
+  sealed: string,
+  keyHexOverride?: string,
+): T | null {
+  // Let production misconfiguration surface immediately rather than silently failing.
+  const key = resolveEncryptionKey(keyHexOverride);
+  const plaintext = openBytes(key, sealed);
+  if (!plaintext) {
+    return null;
+  }
+  try {
     return JSON.parse(plaintext.toString("utf8")) as T;
   } catch {
     return null;
   }
+}
+
+// ============================================================================
+// Saved BYOK Keys: AES-256-GCM At Rest (HKDF-derived key, AAD-bound to owner)
+// ============================================================================
+
+const BYOK_AT_REST_HKDF_INFO = "signalspec/byok-at-rest/v1";
+
+/** Derives the at-rest BYOK key from `SESSION_ENCRYPTION_KEY` (domain-separated from cookie encryption). */
+function deriveByokAtRestKey(keyHexOverride?: string): Buffer {
+  return Buffer.from(
+    crypto.hkdfSync(
+      "sha256",
+      resolveEncryptionKey(keyHexOverride),
+      Buffer.alloc(0),
+      BYOK_AT_REST_HKDF_INFO,
+      KEY_BYTE_LENGTH,
+    ),
+  );
+}
+
+function byokAad(githubUserId: string, provider: string): Buffer {
+  return Buffer.from(JSON.stringify(["llmCredential", githubUserId, provider]), "utf8");
+}
+
+/** Encrypts a BYOK API key for Firestore; the ciphertext only opens for the same user + provider. */
+export function encryptApiKeyAtRest(
+  apiKey: string,
+  githubUserId: string,
+  provider: string,
+  keyHexOverride?: string,
+): string {
+  return sealBytes(
+    deriveByokAtRestKey(keyHexOverride),
+    Buffer.from(apiKey, "utf8"),
+    byokAad(githubUserId, provider),
+  );
+}
+
+/** Decrypts a saved BYOK API key; returns `null` on tamper, wrong user/provider, or key rotation. */
+export function decryptApiKeyAtRest(
+  ciphertext: string,
+  githubUserId: string,
+  provider: string,
+  keyHexOverride?: string,
+): string | null {
+  const plaintext = openBytes(
+    deriveByokAtRestKey(keyHexOverride),
+    ciphertext,
+    byokAad(githubUserId, provider),
+  );
+  return plaintext ? plaintext.toString("utf8") : null;
 }
 
 // ============================================================================
@@ -284,6 +356,17 @@ export function writeGitHubSessionCookie(
     sealed,
     buildCookieOptions(GITHUB_SESSION_MAX_AGE_SECONDS),
   );
+}
+
+/** Attaches a refreshed GitHub session cookie to `res` when a token rotation occurred. */
+export function attachGitHubSessionCookie<T extends NextResponse>(
+  res: T,
+  session: GitHubSessionPayload | null,
+): T {
+  if (session) {
+    writeGitHubSessionCookie(res, session);
+  }
+  return res;
 }
 
 export function clearGitHubSessionCookie(res: NextResponse): void {

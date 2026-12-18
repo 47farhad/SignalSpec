@@ -9,6 +9,7 @@ import { LLM_HEADERS, SESSION_COOKIES, STAGE_4_LIMITS } from "@/lib/constants";
 import {
   buildRepoSnapshotKey,
   createProject,
+  deleteProject,
   getHydratedWorkspace,
   getProjectForUser,
   listMemoryDbPathsForTests,
@@ -23,7 +24,7 @@ import {
   summarizeProjectRepoGraphsForSignals,
 } from "@/lib/llm/prompts";
 import { setMockStructuredGeneratorForTests } from "@/lib/llm/structuredClient";
-import { encryptPayload } from "@/lib/security/crypto";
+import { decryptPayload, encryptPayload } from "@/lib/security/crypto";
 import type {
   AuthMeResponse,
   GitHubSessionPayload,
@@ -39,13 +40,18 @@ const VALID_BYOK_HEADERS = {
   [LLM_HEADERS.PROVIDER]: "anthropic",
 };
 
-function makeGhCookie(githubUserId: string, githubLogin: string): string {
+function makeGhCookie(
+  githubUserId: string,
+  githubLogin: string,
+  overrides: Partial<GitHubSessionPayload> = {},
+): string {
   const payload: GitHubSessionPayload = {
     githubUserId,
     githubLogin,
     accessToken: `ghu_token_${githubUserId}_1234567890`,
     refreshToken: `ghr_refresh_${githubUserId}_1234567890`,
     issuedAt: Date.now(),
+    ...overrides,
   };
   return `${SESSION_COOKIES.GITHUB_SESSION_COOKIE}=${encryptPayload(payload)}`;
 }
@@ -516,6 +522,7 @@ describe("Multi-repo pipelines & auth/me contract", () => {
     });
     await updateWorkspaceRepoSnapshot(project.id, "acme/web", webSnapPath);
 
+    const feedback2 = "The export button in the billing UI freezes when exporting invoices.";
     let sawBothInStage1 = false;
     let sawBothInStage2 = false;
     setMockStructuredGeneratorForTests(
@@ -529,8 +536,8 @@ describe("Multi-repo pipelines & auth/me contract", () => {
             signals: [
               {
                 id: "S-01",
-                verbatimQuote: feedback,
-                authorId: "cfo@enterprise.com",
+                verbatimQuote: feedback2,
+                authorId: "pm@enterprise.com",
                 segment: "enterprise",
                 sourceLabel: "Intercom",
                 type: "blocker",
@@ -544,24 +551,17 @@ describe("Multi-repo pipelines & auth/me contract", () => {
             ],
           } as T;
         }
-        if (args.stage === "stage_2_cluster") {
+        if (args.stage === "stage_2_assign") {
           sawBothInStage2 =
             args.prompt.includes("acme/web:components/ExportButton.tsx") &&
             args.prompt.includes("acme/api:src/routes/billing.ts");
           return {
-            clusters: [
+            assignments: [{ signalId: "S-02", issueId: "CL-01" }],
+            newIssues: [],
+            updatedIssues: [
               {
-                id: "CL-01",
-                slug: "invoice-export-timeout",
-                title: "Invoice export timeouts",
-                summary: "Spans web and api [S-01].",
-                signalIds: ["S-01"],
-                mappedModules: [
-                  "acme/web:components/ExportButton.tsx",
-                  "acme/api:src/routes/billing.ts",
-                ],
-                dominantCapabilityRelation: "bug_in_existing_flow",
-                contradiction: null,
+                issueId: "CL-01",
+                additionalMappedModules: ["acme/web:components/ExportButton.tsx"],
               },
             ],
           } as T;
@@ -573,7 +573,7 @@ describe("Multi-repo pipelines & auth/me contract", () => {
     const bothRes = await runSignalsPost(
       makePost(
         "http://localhost:3000/api/signals/run",
-        { workspaceId: project.id, rawText: feedback },
+        { workspaceId: project.id, rawText: feedback2 },
         { ...VALID_BYOK_HEADERS, cookie: aliceCookie },
       ),
     );
@@ -586,10 +586,12 @@ describe("Multi-repo pipelines & auth/me contract", () => {
       (e) => e.event === "stage_complete" && e.data.stage === "stage_2",
     ) as Extract<SSEEvent, { event: "stage_complete" }>;
     const bothRun = bothStage2.data.payload as SignalRunDoc;
-    expect(bothRun.clusters[0].mappedModules).toEqual([
+    expect(bothRun.clusters[0].mappedModules).toContain(
       "acme/web:components/ExportButton.tsx",
+    );
+    expect(bothRun.clusters[0].mappedModules).toContain(
       "acme/api:src/routes/billing.ts",
-    ]);
+    );
     // Root-level `components/...` in `acme/web:` is still detected as frontend -> full-stack span!
     expect(bothRun.clusters[0].provisionalEffort?.spansFrontendAndBackend).toBe(
       true,
@@ -1250,5 +1252,497 @@ describe("Multi-repo pipelines & auth/me contract", () => {
     expect(singleRes.status).toBe(200);
     await readSSEEvents(singleRes);
     expect(requestedExprs.sort()).toEqual(webComponents.map((p) => `websha1:${p}`));
+  });
+
+  it("proactively refreshes near-expiry OAuth tokens before SSE streams and preserves rotated cookies on index/solve errors", async () => {
+    const expiringCookie = makeGhCookie("101", "alice", {
+      tokenExpiresAt: Date.now() + 30_000, // within 5m proactive window
+    });
+
+    // 1. index: proactive refresh -> subsequent 403 -> rotated cookie preserved on error response
+    let refreshCount = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://github.com/login/oauth/access_token") {
+        refreshCount++;
+        return Response.json({
+          access_token: `ghu_proactive_${refreshCount}`,
+          refresh_token: `ghr_proactive_${refreshCount}`,
+          expires_in: 28800,
+        });
+      }
+      if (url === "https://api.github.com/repos/acme/private-api") {
+        return new Response(JSON.stringify({ message: "Forbidden" }), { status: 403 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const idxErr = await indexRepoPost(
+      makePost(
+        "http://localhost:3000/api/repos/index",
+        { repoSource: "oauth", repoFullName: "acme/private-api" },
+        { ...VALID_BYOK_HEADERS, cookie: expiringCookie },
+      ),
+    );
+    expect(idxErr.status).toBe(403);
+    expect(refreshCount).toBe(1);
+    const idxErrCookie = /signalspec_gh_session=([^;]+)/.exec(
+      idxErr.headers.get("set-cookie") ?? "",
+    )?.[1];
+    expect(decryptPayload<GitHubSessionPayload>(idxErrCookie!)?.refreshToken).toBe(
+      "ghr_proactive_1",
+    );
+
+    // 2. solve: multi-repo where repo 1 triggers 401 refresh and repo 2 fails with 403 -> rotated cookie preserved
+    const project = await createProject({
+      githubUserId: "101",
+      name: "Refresh Solve",
+      repos: [
+        { repoFullName: "acme/api", repoSource: "oauth" },
+        { repoFullName: "acme/web", repoSource: "public" },
+      ],
+    });
+    const apiGraph = makeRepoGraph("acme/api", ["src/a.ts"], [], "sha_a");
+    const webGraph = makeRepoGraph("acme/web", ["src/w.ts"], [], "sha_w");
+    await updateWorkspaceRepoSnapshot(
+      project.id,
+      "acme/api",
+      await saveRepoSnapshot({
+        repoSource: "oauth",
+        githubUserId: "101",
+        snapshotKey: buildRepoSnapshotKey("acme/api", "sha_a"),
+        doc: makeSnapshotDoc(apiGraph),
+      }),
+    );
+    await updateWorkspaceRepoSnapshot(
+      project.id,
+      "acme/web",
+      await saveRepoSnapshot({
+        repoSource: "public",
+        snapshotKey: buildRepoSnapshotKey("acme/web", "sha_w"),
+        doc: makeSnapshotDoc(webGraph),
+      }),
+    );
+
+    const feedback = "Export fails across api and web.";
+    setMockStructuredGeneratorForTests(async <T>(args: { stage?: string }) => {
+      if (args.stage === "stage_1_extract") {
+        return {
+          signals: [
+            {
+              id: "S-01",
+              verbatimQuote: feedback,
+              authorId: "u@co.com",
+              segment: "default",
+              sourceLabel: "Intercom",
+              type: "blocker",
+              sentiment: "blocked",
+              capabilityRelation: "bug_in_existing_flow",
+              mappedModules: ["acme/api:src/a.ts", "acme/web:src/w.ts"],
+            },
+          ],
+        } as T;
+      }
+      return {
+        clusters: [
+          {
+            id: "CL-01",
+            slug: "export-fails",
+            title: "Export fails",
+            summary: "Fails [S-01].",
+            signalIds: ["S-01"],
+            mappedModules: ["acme/api:src/a.ts", "acme/web:src/w.ts"],
+            dominantCapabilityRelation: "bug_in_existing_flow",
+            contradiction: null,
+          },
+        ],
+      } as T;
+    });
+    await readSSEEvents(
+      await runSignalsPost(
+        makePost(
+          "http://localhost:3000/api/signals/run",
+          { workspaceId: project.id, rawText: feedback },
+          { ...VALID_BYOK_HEADERS, cookie: makeGhCookie("101", "alice") },
+        ),
+      ),
+    );
+
+    let apiRepoCalls = 0;
+    fetchSpy.mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://github.com/login/oauth/access_token") {
+        return Response.json({
+          access_token: "ghu_solve_rot_99",
+          refresh_token: "ghr_solve_rot_99",
+          expires_in: 28800,
+        });
+      }
+      if (url === "https://api.github.com/repos/acme/api") {
+        apiRepoCalls++;
+        if (apiRepoCalls === 1) {
+          return new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 });
+        }
+        return Response.json({ full_name: "acme/api", default_branch: "main" });
+      }
+      if (url.includes("/acme/api/branches/main")) {
+        return Response.json({ commit: { sha: "sha_a" } });
+      }
+      if (url.includes("/git/trees/sha_a")) {
+        return Response.json({ sha: "sha_a", truncated: false, tree: [{ path: "src/a.ts", type: "blob", sha: "1" }] });
+      }
+      if (url === "https://api.github.com/graphql") {
+        return Response.json({ data: { repository: { f0: { isBinary: false, byteSize: 4, text: "//a" } } } });
+      }
+      if (url === "https://api.github.com/repos/acme/web") {
+        return new Response(JSON.stringify({ message: "Forbidden" }), { status: 403 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const solveErr = await solveClusterPost(
+      makePost(
+        "http://localhost:3000/api/clusters/CL-01/solve",
+        { workspaceId: project.id },
+        { ...VALID_BYOK_HEADERS, cookie: makeGhCookie("101", "alice") },
+      ),
+      { params: Promise.resolve({ id: "CL-01" }) },
+    );
+    expect(solveErr.status).toBe(403);
+    const solveErrCookie = /signalspec_gh_session=([^;]+)/.exec(
+      solveErr.headers.get("set-cookie") ?? "",
+    )?.[1];
+    expect(decryptPayload<GitHubSessionPayload>(solveErrCookie!)?.refreshToken).toBe(
+      "ghr_solve_rot_99",
+    );
+  });
+
+  it("POST /api/signals/run qualifies unmatched unqualified paths with the first indexed repo when primary is unindexed", async () => {
+    const aliceCookie = makeGhCookie("101", "alice");
+    const project = await createProject({
+      githubUserId: "101",
+      name: "Unindexed Primary",
+      repos: [
+        { repoFullName: "acme/web", repoSource: "public" },
+        { repoFullName: "acme/api", repoSource: "public" },
+      ],
+    });
+    const apiGraph = makeRepoGraph("acme/api", ["src/routes/billing.ts"], [], "sha_api");
+    await updateWorkspaceRepoSnapshot(
+      project.id,
+      "acme/api",
+      await saveRepoSnapshot({
+        repoSource: "public",
+        snapshotKey: buildRepoSnapshotKey("acme/api", "sha_api"),
+        doc: makeSnapshotDoc(apiGraph),
+      }),
+    );
+
+    const feedback = "Webhooks drop silently under load.";
+    setMockStructuredGeneratorForTests(async <T>(args: { stage?: string }) => {
+      if (args.stage === "stage_1_extract") {
+        return {
+          signals: [
+            {
+              id: "S-01",
+              verbatimQuote: feedback,
+              authorId: "a@b.com",
+              segment: "default",
+              sourceLabel: "Slack",
+              type: "blocker",
+              sentiment: "blocked",
+              capabilityRelation: "bug_in_existing_flow",
+              mappedModules: ["src/unknown/webhook.ts"],
+            },
+          ],
+        } as T;
+      }
+      return {
+        clusters: [
+          {
+            id: "CL-01",
+            slug: "webhook-drops",
+            title: "Webhook drops",
+            summary: "Drops [S-01].",
+            signalIds: ["S-01"],
+            mappedModules: ["src/unknown/webhook.ts"],
+            dominantCapabilityRelation: "bug_in_existing_flow",
+            contradiction: null,
+          },
+        ],
+      } as T;
+    });
+
+    const events = await readSSEEvents(
+      await runSignalsPost(
+        makePost(
+          "http://localhost:3000/api/signals/run",
+          { workspaceId: project.id, rawText: feedback },
+          { ...VALID_BYOK_HEADERS, cookie: aliceCookie },
+        ),
+      ),
+    );
+    const stage2 = events.find(
+      (e) => e.event === "stage_complete" && e.data.stage === "stage_2",
+    ) as Extract<SSEEvent, { event: "stage_complete" }>;
+    const run = stage2.data.payload as SignalRunDoc;
+    expect(run.signalUnits[0].mappedModules).toEqual(["acme/api:src/unknown/webhook.ts"]);
+    expect(run.clusters[0].mappedModules).toEqual(["acme/api:src/unknown/webhook.ts"]);
+  });
+
+  it("emits PROJECT_DELETED SSE error and writes nothing when project is deleted mid-stream in index, signals, and solve", async () => {
+    const aliceCookie = makeGhCookie("101", "alice");
+
+    // 1. index deleted mid-stream
+    const idxProj = await createProject({
+      githubUserId: "101",
+      name: "Delete Index",
+      repos: [{ repoFullName: "acme/del-idx", repoSource: "public" }],
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://api.github.com/repos/acme/del-idx") {
+        return Response.json({ full_name: "acme/del-idx", default_branch: "main" });
+      }
+      if (url.includes("/branches/main")) {
+        return Response.json({ commit: { sha: "delsha1" } });
+      }
+      if (url.includes("/git/trees/delsha1")) {
+        return Response.json({
+          sha: "delsha1",
+          truncated: false,
+          tree: [{ path: "README.md", type: "blob", sha: "1" }],
+        });
+      }
+      if (url === "https://api.github.com/graphql") {
+        return Response.json({
+          data: { repository: { f0: { isBinary: false, byteSize: 5, text: "# Hi\n" } } },
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    setMockStructuredGeneratorForTests(async <T>() => {
+      await deleteProject(idxProj.id, "101");
+      return {
+        moduleMap: [
+          {
+            id: "core",
+            name: "Core",
+            layer: "shared",
+            paths: ["README.md"],
+            responsibility: "Core module.",
+          },
+        ],
+        dataModelSummary: "None",
+        architecturalGuardrails: [],
+        productCapabilityMap: {
+          productSummary: "Service",
+          currentCapabilities: [],
+          explicitNonCapabilities: [],
+        },
+      } as T;
+    });
+    const idxEvents = await readSSEEvents(
+      await indexRepoPost(
+        makePost(
+          "http://localhost:3000/api/repos/index",
+          { projectId: idxProj.id, repoSource: "public", repoFullName: "acme/del-idx" },
+          { ...VALID_BYOK_HEADERS, cookie: aliceCookie },
+        ),
+      ),
+    );
+    expect(idxEvents.some((e) => e.event === "error" && e.data.code === "PROJECT_DELETED" && e.data.retryable === false)).toBe(true);
+    expect(idxEvents.some((e) => e.event === "complete")).toBe(false);
+    expect(listMemoryDbPathsForTests().some((p) => p.includes("acme__del-idx") || p.includes(idxProj.id))).toBe(false);
+
+    // 2. signals deleted mid-stream
+    const sigProj = await createProject({
+      githubUserId: "101",
+      name: "Delete Signals",
+      repos: [{ repoFullName: "acme/del-sig", repoSource: "public" }],
+    });
+    const sigGraph = makeRepoGraph("acme/del-sig", ["src/a.ts"], [], "sigsha1");
+    await updateWorkspaceRepoSnapshot(
+      sigProj.id,
+      "acme/del-sig",
+      await saveRepoSnapshot({
+        repoSource: "public",
+        snapshotKey: buildRepoSnapshotKey("acme/del-sig", "sigsha1"),
+        doc: makeSnapshotDoc(sigGraph),
+      }),
+    );
+    const fb = "Search crashes on empty query.";
+    setMockStructuredGeneratorForTests(async <T>(args: { stage?: string }) => {
+      if (args.stage === "stage_1_extract") {
+        return {
+          signals: [
+            {
+              id: "S-01",
+              verbatimQuote: fb,
+              authorId: "u@co.com",
+              segment: "default",
+              sourceLabel: "Intercom",
+              type: "blocker",
+              sentiment: "blocked",
+              capabilityRelation: "bug_in_existing_flow",
+              mappedModules: ["src/a.ts"],
+            },
+          ],
+        } as T;
+      }
+      await deleteProject(sigProj.id, "101");
+      return {
+        clusters: [
+          {
+            id: "CL-01",
+            slug: "search-crash",
+            title: "Search crash",
+            summary: "Crash [S-01].",
+            signalIds: ["S-01"],
+            mappedModules: ["src/a.ts"],
+            dominantCapabilityRelation: "bug_in_existing_flow",
+            contradiction: null,
+          },
+        ],
+      } as T;
+    });
+    const sigEvents = await readSSEEvents(
+      await runSignalsPost(
+        makePost(
+          "http://localhost:3000/api/signals/run",
+          { workspaceId: sigProj.id, rawText: fb },
+          { ...VALID_BYOK_HEADERS, cookie: aliceCookie },
+        ),
+      ),
+    );
+    expect(sigEvents.some((e) => e.event === "error" && e.data.code === "PROJECT_DELETED" && e.data.retryable === false)).toBe(true);
+    expect(sigEvents.some((e) => e.event === "complete")).toBe(false);
+    expect(listMemoryDbPathsForTests().filter((p) => p.includes(sigProj.id))).toEqual([]);
+
+    // 3. solve deleted mid-stream
+    const solveProj = await createProject({
+      githubUserId: "101",
+      name: "Delete Solve",
+      repos: [{ repoFullName: "acme/del-idx", repoSource: "public" }],
+    });
+    await updateWorkspaceRepoSnapshot(
+      solveProj.id,
+      "acme/del-idx",
+      await saveRepoSnapshot({
+        repoSource: "public",
+        snapshotKey: buildRepoSnapshotKey("acme/del-idx", "delsha1"),
+        doc: makeSnapshotDoc(makeRepoGraph("acme/del-idx", ["README.md"], [], "delsha1")),
+      }),
+    );
+    setMockStructuredGeneratorForTests(async <T>(args: { stage?: string }) => {
+      if (args.stage === "stage_1_extract") {
+        return {
+          signals: [
+            {
+              id: "S-01",
+              verbatimQuote: fb,
+              authorId: "u@co.com",
+              segment: "default",
+              sourceLabel: "Intercom",
+              type: "blocker",
+              sentiment: "blocked",
+              capabilityRelation: "bug_in_existing_flow",
+              mappedModules: ["README.md"],
+            },
+          ],
+        } as T;
+      }
+      if (args.stage === "stage_2_cluster") {
+        return {
+          clusters: [
+            {
+              id: "CL-01",
+              slug: "search-crash",
+              title: "Search crash",
+              summary: "Crash [S-01].",
+              signalIds: ["S-01"],
+              mappedModules: ["README.md"],
+              dominantCapabilityRelation: "bug_in_existing_flow",
+              contradiction: null,
+            },
+          ],
+        } as T;
+      }
+      await deleteProject(solveProj.id, "101");
+      return {
+        options: [
+          {
+            tier: "A",
+            archetype: "tactical_patch",
+            title: "Guard empty query",
+            tagline: "Fast",
+            approachSummary: "Return early.",
+            architectureNotes: ["Keep changes scoped."],
+            impactedFiles: [
+              { path: "README.md", isNewFile: false, changeType: "modify", changeSummary: "doc" },
+            ],
+            requiresMigration: false,
+            touchesAuthOrBilling: false,
+            resolvedSignalIds: ["S-01"],
+            deferredSignalIds: [],
+            tradeoffs: { pros: ["p"], cons: ["c"], risks: ["r"] },
+          },
+          {
+            tier: "B",
+            archetype: "architectural_fix",
+            title: "Validate schema",
+            tagline: "Clean",
+            approachSummary: "Add Zod check.",
+            architectureNotes: ["Keep changes scoped."],
+            impactedFiles: [
+              { path: "README.md", isNewFile: false, changeType: "modify", changeSummary: "doc" },
+            ],
+            requiresMigration: false,
+            touchesAuthOrBilling: false,
+            resolvedSignalIds: ["S-01"],
+            deferredSignalIds: [],
+            tradeoffs: { pros: ["p"], cons: ["c"], risks: ["r"] },
+          },
+        ],
+        decisionGates: [],
+        baseSpecDraft: {
+          problemStatement: "Crash [S-01].",
+          inScopeByTier: { A: ["Guard"] },
+          baseNonGoals: [],
+          edgeCases: [
+            { scenario: "Empty query", expectedHandling: "Return empty list.", riskLevel: "low" },
+          ],
+          baseAcceptanceCriteria: ["Given empty, When searched, Then ok."],
+          baseExecutionContract: ["Keep changes minimal."],
+        },
+      } as T;
+    });
+    await readSSEEvents(
+      await runSignalsPost(
+        makePost(
+          "http://localhost:3000/api/signals/run",
+          { workspaceId: solveProj.id, rawText: fb },
+          { ...VALID_BYOK_HEADERS, cookie: aliceCookie },
+        ),
+      ),
+    );
+    const solveEvents = await readSSEEvents(
+      await solveClusterPost(
+        makePost(
+          "http://localhost:3000/api/clusters/CL-01/solve",
+          { workspaceId: solveProj.id },
+          { ...VALID_BYOK_HEADERS, cookie: aliceCookie },
+        ),
+        { params: Promise.resolve({ id: "CL-01" }) },
+      ),
+    );
+    expect(solveEvents.filter((e) => e.event === "error" || e.event === "complete")).toEqual([
+      expect.objectContaining({
+        event: "error",
+        data: expect.objectContaining({ code: "PROJECT_DELETED", retryable: false }),
+      }),
+    ]);
+    expect(solveEvents.some((e) => e.event === "complete")).toBe(false);
+    expect(listMemoryDbPathsForTests().filter((p) => p.includes(solveProj.id))).toEqual([]);
   });
 });

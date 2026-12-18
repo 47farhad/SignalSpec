@@ -14,6 +14,8 @@ export interface ProjectSetupCardProps {
   repos: ProjectRepoRef[];
   /** A feedback run exists: the getting-started checklist is done. */
   hasRun: boolean;
+  /** "On · via …" once background processing is configured; `null` while it is off. */
+  background: string | null;
   onOpenSettings: () => void;
   onAddFeedback: () => void;
 }
@@ -32,7 +34,7 @@ function Step({ done, label, detail, action }: { done: boolean; label: string; d
 }
 
 /** Getting-started checklist plus per-repo indexing status; replaces the old single-repo "Index this repository" card. */
-export function ProjectSetupCard({ projectId, repos, hasRun, onOpenSettings, onAddFeedback }: ProjectSetupCardProps) {
+export function ProjectSetupCard({ projectId, repos, hasRun, background, onOpenSettings, onAddFeedback }: ProjectSetupCardProps) {
   const { indexRuns, indexRepo, indexStream, activeIndexKey, hasCredentials } = useRequiredProjects();
   const { openBYOKModal } = useBYOKKeys();
   const rows = repos.map((repo) => ({ repo, status: repoStatus(projectId, repo, indexRuns) }));
@@ -74,6 +76,18 @@ export function ProjectSetupCard({ projectId, repos, hasRun, onOpenSettings, onA
                 ) : (
                   <Button size="sm" variant="primary" onClick={openBYOKModal}>
                     Configure BYOK Key
+                  </Button>
+                )
+              }
+            />
+            <Step
+              done={background !== null}
+              label={background === null ? 'Turn on background processing' : 'Background processing'}
+              detail={background ?? 'Save a key or unlock Vertex AI so new feedback becomes issues while you’re away.'}
+              action={
+                background === null && (
+                  <Button size="sm" variant="secondary" onClick={openBYOKModal}>
+                    Set up
                   </Button>
                 )
               }

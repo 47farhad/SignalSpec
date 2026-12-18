@@ -2321,8 +2321,29 @@ export const DEMO_DUB_WORKSPACE: HydratedWorkspacePayload = {
     "dubinc/dub": DEMO_REPO_GRAPH,
   },
   latestRun: DEMO_SIGNAL_RUN,
+  feedbackBytesUsed: new TextEncoder().encode(DEMO_SIGNAL_RUN.rawInputTruncated)
+    .byteLength,
   solutionSetsByClusterId: DEMO_SOLUTION_SETS_BY_CLUSTER_ID,
   compiledSpecsByClusterId: DEMO_COMPILED_SPECS_BY_CLUSTER_ID,
+  background: {
+    state: "idle",
+    pendingCount: 0,
+    lastProcessedAt: DEMO_UPDATED_AT,
+    lastProcessedCount: VERIFIED_DEMO_SIGNALS.length,
+    failedItemCount: 0,
+    processingMode: "none",
+    nextRunAt: null,
+  },
+  pendingCount: 0,
+  storedCount: VERIFIED_DEMO_SIGNALS.length,
+  retentionDays: 90,
+  sinceLastVisit: {
+    since: DEMO_CREATED_AT,
+    newSignals: 9,
+    newIssueIds: ["CL-04"],
+    movedIssues: [{ id: "CL-02", fromRank: 3, toRank: 2 }],
+    grownIssues: [{ id: "CL-01", addedSignals: 4 }],
+  },
 };
 
 /**

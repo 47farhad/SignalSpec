@@ -234,6 +234,7 @@ export function suggestRepos(input: SuggestReposInput): SuggestReposResult {
   for (const candidate of input.candidates) {
     const key = candidate.fullName.trim().toLowerCase();
     if (!key || excludedSet.has(key) || seenCandidates.has(key)) continue;
+    if (candidate.archived && !normalizedQuery) continue;
     if (normalizedQuery) {
       const matchesFullName = key.includes(normalizedQuery);
       const matchesDesc = (candidate.description ?? "")

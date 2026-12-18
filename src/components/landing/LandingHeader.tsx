@@ -2,12 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Github, KeyRound } from 'lucide-react';
+import { Github } from 'lucide-react';
 import type { AuthMeResponse } from '@/types/signalspec';
-import { DEFAULT_PROVIDER_MODELS } from '@/lib/constants';
-import { useBYOKKeys } from '@/hooks/useBYOKKeys';
-import { BYOKSettingsModal } from '@/components/modals/BYOKSettingsModal';
-import { Badge, Button, cn } from '@/components/ui';
+import { buttonClasses, cn } from '@/components/ui';
 
 // ---------------------------------------------------------------------------
 // Client contracts shared with Stage 2 (BYOK modal) and Stage 3 (workspace)
@@ -77,27 +74,20 @@ export function SignalSpecMark({ className }: { className?: string }) {
 }
 
 const NAV = [
-  { href: '#pipeline', label: 'Pipeline' },
-  { href: '#compare', label: 'Compare' },
+  { href: '#how', label: 'How it works' },
+  { href: '#why', label: 'Why SignalSpec' },
+  { href: '#privacy', label: 'Privacy' },
 ] as const;
 
 export function LandingHeader() {
   const auth = useAuthMe();
-  const { settings, hasActiveKey, hasPasscode, openBYOKModal } = useBYOKKeys();
-  const [fallbackOpen, setFallbackOpen] = useState(false);
-  const configured = hasActiveKey || hasPasscode;
-
-  function openBYOK() {
-    if (!openBYOKModal()) setFallbackOpen(true);
-  }
 
   return (
-    <header className="sticky top-0 z-40 border-b border-line bg-canvas/95">
-      <div className="mx-auto flex h-14 max-w-6xl items-center gap-6 px-5">
+    <header className="sticky top-0 z-40 border-b border-line bg-canvas/85 backdrop-blur">
+      <div className="mx-auto flex h-14 max-w-6xl items-center gap-8 px-5">
         <Link href="/" className="focus-ring flex items-center gap-2.5 rounded-md">
           <SignalSpecMark className="text-fg" />
-          <span className="text-[13px] font-semibold tracking-tight text-fg">SignalSpec</span>
-          <Badge mono>v0.1</Badge>
+          <span className="text-[14px] font-semibold tracking-tight text-fg">SignalSpec</span>
         </Link>
 
         <nav aria-label="Sections" className="hidden items-center gap-1 md:flex">
@@ -105,7 +95,7 @@ export function LandingHeader() {
             <a
               key={item.href}
               href={item.href}
-              className="focus-ring rounded-md px-2.5 py-1 text-[13px] text-fg-subtle transition-colors hover:text-fg"
+              className="focus-ring rounded-md px-2.5 py-1 text-[13px] text-fg-muted transition-colors hover:text-fg"
             >
               {item.label}
             </a>
@@ -114,26 +104,11 @@ export function LandingHeader() {
 
         <div className="ml-auto flex items-center gap-2">
           <GitHubStatusPill auth={auth} />
-          <Button size="sm" variant={configured ? 'secondary' : 'primary'} onClick={openBYOK} aria-haspopup="dialog">
-            {configured ? (
-              <span className="size-1.5 rounded-full bg-success-solid" aria-hidden="true" />
-            ) : (
-              <KeyRound className="size-3.5" aria-hidden="true" />
-            )}
-            {hasActiveKey && settings ? (
-              <span>
-                Key Active <span className="text-fg-subtle">({DEFAULT_PROVIDER_MODELS[settings.provider].label})</span>
-              </span>
-            ) : hasPasscode ? (
-              'Demo Passcode Active'
-            ) : (
-              'Configure BYOK Key'
-            )}
-          </Button>
+          <Link href="/projects/demo-dub?entry=demo" className={buttonClasses('primary', 'sm')}>
+            Try the demo
+          </Link>
         </div>
       </div>
-
-      <BYOKSettingsModal open={fallbackOpen} onClose={() => setFallbackOpen(false)} />
     </header>
   );
 }

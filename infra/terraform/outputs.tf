@@ -22,3 +22,8 @@ output "artifact_registry_url" {
   description = "Artifact Registry Docker repository URL."
   value       = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.signalspec.repository_id}"
 }
+
+output "scheduler_sa_email" {
+  description = "Email of the Cloud Scheduler service account that invokes the ingest tick."
+  value       = google_service_account.scheduler.email
+}

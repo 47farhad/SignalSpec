@@ -9,6 +9,7 @@ import {
   TenantIsolationError,
   updateWorkspaceFields,
   updateWorkspaceRepoSnapshot,
+  workspaceExists,
   WorkspaceExpiredError,
   WorkspaceForbiddenError,
   WorkspaceNotFoundError,
@@ -31,6 +32,7 @@ import {
 import {
   createOAuthGitHubProvider,
   createPublicGitHubProvider,
+  ensureFreshGitHubSession,
   GitHubApiError,
   GitHubReauthRequiredError,
   type RepoProvider,
@@ -45,6 +47,7 @@ import {
   selectRepositoryTiers,
 } from "@/lib/repo/tierSelector";
 import {
+  attachGitHubSessionCookie,
   clearGitHubSessionCookie,
   InvalidPublicGitHubUrlError,
   parsePublicGitHubRepoUrl,
@@ -265,8 +268,9 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
   }
 
-  // 2. Validate repository source & construct provider
-  let provider: RepoProvider;
+  // 2. Validate repository source & construct non-OAuth provider
+  let provider: RepoProvider | null = null;
+  let oauthRepoFullName: string | null = null;
   let refreshedSession: GitHubSessionPayload | null = null;
 
   try {
@@ -291,13 +295,9 @@ export async function POST(req: NextRequest): Promise<Response> {
           { status: 400 },
         );
       }
-      provider = createOAuthGitHubProvider(
-        body.repoFullName.trim(),
-        ghSession,
-        (updated) => {
-          refreshedSession = updated;
-        },
-      );
+      oauthRepoFullName = parsePublicGitHubRepoUrl(
+        `https://github.com/${body.repoFullName.trim()}`,
+      ).fullName;
     } else {
       provider = createLocalRepoProvider();
     }
@@ -365,10 +365,23 @@ export async function POST(req: NextRequest): Promise<Response> {
     );
   }
 
-  // 4. Pre-flight tree & HEAD SHA fetch (allows OAuth 401 refresh Set-Cookie header before stream starts)
+  // 4. Pre-flight proactive OAuth refresh + tree & HEAD SHA fetch (allows Set-Cookie before stream starts)
   let treeMeta: RepoTreeMetadata;
   try {
-    treeMeta = await provider.getTreeAndHead(
+    if (body.repoSource === "oauth" && ghSession && oauthRepoFullName) {
+      const ensured = await ensureFreshGitHubSession(ghSession);
+      if (ensured.refreshed) {
+        refreshedSession = ensured.session;
+      }
+      provider = createOAuthGitHubProvider(
+        oauthRepoFullName,
+        ensured.session,
+        (updated) => {
+          refreshedSession = updated;
+        },
+      );
+    }
+    treeMeta = await provider!.getTreeAndHead(
       body.branch?.trim() || matchedRepoRef?.defaultBranch || undefined,
     );
   } catch (err) {
@@ -381,27 +394,38 @@ export async function POST(req: NextRequest): Promise<Response> {
       return res;
     }
     if (err instanceof GitHubApiError) {
-      return NextResponse.json(
-        { error: redactSecrets(err.message), code: err.code },
-        { status: err.status >= 400 && err.status < 600 ? err.status : 502 },
+      return attachGitHubSessionCookie(
+        NextResponse.json(
+          { error: redactSecrets(err.message), code: err.code },
+          { status: err.status >= 400 && err.status < 600 ? err.status : 502 },
+        ),
+        refreshedSession,
       );
     }
     if (err instanceof LocalRepoProviderError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: err.status },
+      return attachGitHubSessionCookie(
+        NextResponse.json(
+          { error: err.message, code: err.code },
+          { status: err.status },
+        ),
+        refreshedSession,
       );
     }
-    return NextResponse.json(
-      {
-        error: redactSecrets(
-          err instanceof Error ? err.message : "Failed to read repository tree.",
-        ),
-        code: "REPO_TREE_FETCH_ERROR",
-      },
-      { status: 502 },
+    return attachGitHubSessionCookie(
+      NextResponse.json(
+        {
+          error: redactSecrets(
+            err instanceof Error ? err.message : "Failed to read repository tree.",
+          ),
+          code: "REPO_TREE_FETCH_ERROR",
+        },
+        { status: 502 },
+      ),
+      refreshedSession,
     );
   }
+
+  const activeProvider = provider!;
 
   const snapshotKey = buildRepoSnapshotKey(
     treeMeta.repoFullName,
@@ -420,9 +444,12 @@ export async function POST(req: NextRequest): Promise<Response> {
     snapshotPath = resolveRepoSnapshotPath(snapshotScope);
   } catch (err) {
     if (err instanceof TenantIsolationError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: 403 },
+      return attachGitHubSessionCookie(
+        NextResponse.json(
+          { error: err.message, code: err.code },
+          { status: 403 },
+        ),
+        refreshedSession,
       );
     }
     throw err;
@@ -444,36 +471,57 @@ export async function POST(req: NextRequest): Promise<Response> {
         },
       });
 
+      const emitProjectDeleted = () => {
+        emit({
+          event: "error",
+          data: {
+            code: "PROJECT_DELETED",
+            message: "This project was deleted while indexing was running.",
+            retryable: false,
+          },
+        });
+      };
+
       const persistWorkspaceSnapshot = async (
         persistedPath: string,
         repoFullName: string,
         defaultBranch?: string,
-      ) => {
-        if (!workspaceId) return;
-        if (matchedRepoRef) {
-          await updateWorkspaceRepoSnapshot(
-            workspaceId,
-            matchedRepoRef.repoFullName,
-            persistedPath,
-            defaultBranch,
-          );
-          return;
+      ): Promise<boolean> => {
+        if (!workspaceId) return true;
+        try {
+          if (matchedRepoRef) {
+            await updateWorkspaceRepoSnapshot(
+              workspaceId,
+              matchedRepoRef.repoFullName,
+              persistedPath,
+              defaultBranch,
+            );
+            return true;
+          }
+          await updateWorkspaceFields(workspaceId, {
+            repoSnapshotPath: persistedPath,
+            repoFullName,
+          });
+          return true;
+        } catch (err) {
+          if (err instanceof WorkspaceNotFoundError) {
+            emitProjectDeleted();
+            return false;
+          }
+          throw err;
         }
-        await updateWorkspaceFields(workspaceId, {
-          repoSnapshotPath: persistedPath,
-          repoFullName,
-        });
       };
 
       // Cache check (bypassed when forceRefresh is true)
       if (!body.forceRefresh) {
         const cached = await getRepoSnapshot(snapshotScope);
         if (cached) {
-          await persistWorkspaceSnapshot(
+          const persisted = await persistWorkspaceSnapshot(
             snapshotPath,
             cached.repoFullName,
             cached.repoGraph.defaultBranch || treeMeta.defaultBranch,
           );
+          if (!persisted) return;
 
           emit({
             event: "stage_complete",
@@ -528,7 +576,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       });
 
       // Single batched file fetch (zero clone, 250-line cap)
-      const files = await provider.getFilesBatch(batchPaths, {
+      const files = await activeProvider.getFilesBatch(batchPaths, {
         maxLines: STAGE_0_LIMITS.TIER2_FILE_MAX_LINES,
       });
 
@@ -626,16 +674,22 @@ export async function POST(req: NextRequest): Promise<Response> {
         createdAt: new Date().toISOString(),
       };
 
+      if (workspaceId && !(await workspaceExists(workspaceId))) {
+        emitProjectDeleted();
+        return;
+      }
+
       const savedPath = await saveRepoSnapshot({
         ...snapshotScope,
         doc: snapshotDoc,
       });
 
-      await persistWorkspaceSnapshot(
+      const persisted = await persistWorkspaceSnapshot(
         savedPath,
         treeMeta.repoFullName,
         treeMeta.defaultBranch,
       );
+      if (!persisted) return;
 
       emit({
         event: "stage_complete",

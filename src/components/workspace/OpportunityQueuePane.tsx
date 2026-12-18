@@ -8,12 +8,14 @@ import type {
   ClusterScoreResult,
   OpportunityCluster,
   SignalUnit,
+  SinceLastVisitSummary,
   StrategyLens,
 } from '@/types/signalspec';
 import { STRATEGY_LENS_CONFIG } from '@/lib/constants';
 import { Badge, Button, Input, MonoText, SegmentedControl, cn, type BadgeTone } from '@/components/ui';
 import { CitationChip } from '@/components/evidence/CitationChip';
-import { RepoChip, splitRepoPath } from '@/components/projects/RepoChip';
+import { RepoChip, modulePathKey, repoKey, splitRepoPath } from '@/components/projects/RepoChip';
+import { SinceLastVisitBar } from './SinceLastVisitBar';
 import { StrategyLensSwitcher } from './StrategyLensSwitcher';
 
 export interface OpportunityQueuePaneProps {
@@ -29,7 +31,17 @@ export interface OpportunityQueuePaneProps {
   manifest: string[];
   primaryRepoFullName: string;
   onClusterAction: (action: ClusterMutationAction) => void;
+  /** Changes processed since the user's last visit; `null` once dismissed. */
+  sinceLastVisit?: SinceLastVisitSummary | null;
+  onDismissSinceLastVisit?: () => void;
   emptyState?: ReactNode;
+}
+
+/** Row markers for the issues that changed since the last visit (rank change is measured on the Balanced lens). */
+interface VisitMarkers {
+  isNew: boolean;
+  addedSignals: number;
+  movedBy: number;
 }
 
 export const CAPABILITY_LABELS: Record<CapabilityRelation, { label: string; tone: BadgeTone }> = {
@@ -85,10 +97,29 @@ export function OpportunityQueuePane({
   manifest,
   primaryRepoFullName,
   onClusterAction,
+  sinceLastVisit = null,
+  onDismissSinceLastVisit,
   emptyState,
 }: OpportunityQueuePaneProps) {
   const clustersById = useMemo(() => new Map(clusters.map((c) => [c.id, c])), [clusters]);
   const [overrideClusterId, setOverrideClusterId] = useState<string | null>(null);
+
+  // Opening an issue clears its own marker for this visit; a new summary starts fresh.
+  const [cleared, setCleared] = useState<{ summary: SinceLastVisitSummary | null; ids: string[] }>({ summary: sinceLastVisit, ids: [] });
+  if (cleared.summary !== sinceLastVisit) setCleared({ summary: sinceLastVisit, ids: [] });
+  const markersFor = (id: string): VisitMarkers | null => {
+    if (!sinceLastVisit || cleared.ids.includes(id)) return null;
+    const moved = activeLens === 'balanced' ? sinceLastVisit.movedIssues.find((m) => m.id === id) : undefined;
+    return {
+      isNew: sinceLastVisit.newIssueIds.includes(id),
+      addedSignals: sinceLastVisit.grownIssues.find((g) => g.id === id)?.addedSignals ?? 0,
+      movedBy: moved ? moved.fromRank - moved.toRank : 0,
+    };
+  };
+  const selectIssue = (id: string) => {
+    setCleared((prev) => ({ ...prev, ids: [...prev.ids, id] }));
+    onSelectCluster(id);
+  };
 
   // Rank-movement deltas, recomputed whenever the ranking changes (lens switch or override).
   const rankKey = rankedClusters.map((r) => `${r.clusterId}:${r.rank}`).join('|');
@@ -120,6 +151,9 @@ export function OpportunityQueuePane({
             {rankedClusters.length} {rankedClusters.length === 1 ? 'issue' : 'issues'}
           </span>
         </div>
+        {sinceLastVisit && onDismissSinceLastVisit && (
+          <SinceLastVisitBar summary={sinceLastVisit} onSelectIssue={selectIssue} onDismiss={onDismissSinceLastVisit} />
+        )}
         <StrategyLensSwitcher value={activeLens} onChange={onLensChange} fullWidth />
         <p aria-live="polite" className="text-meta text-fg-subtle">
           {STRATEGY_LENS_CONFIG[activeLens].description}
@@ -139,8 +173,9 @@ export function OpportunityQueuePane({
                   cluster={cluster}
                   score={score}
                   delta={rankState.deltas[cluster.id] ?? 0}
+                  markers={markersFor(cluster.id)}
                   selected={cluster.id === selectedClusterId}
-                  onSelect={() => onSelectCluster(cluster.id)}
+                  onSelect={() => selectIssue(cluster.id)}
                   signalsById={signalsById}
                   onSelectCitation={onSelectCitation}
                   overrideOpen={overrideClusterId === cluster.id}
@@ -173,6 +208,7 @@ interface ClusterCardProps {
   cluster: OpportunityCluster;
   score: ClusterScoreResult;
   delta: number;
+  markers: VisitMarkers | null;
   selected: boolean;
   onSelect: () => void;
   signalsById: Record<string, SignalUnit>;
@@ -197,8 +233,9 @@ export function EffortBadge({ effort }: { effort: ClusterScoreResult['effort'] }
   );
 }
 
-function RankDelta({ delta }: { delta: number }) {
+function RankDelta({ delta, sinceVisit = false }: { delta: number; sinceVisit?: boolean }) {
   if (delta === 0) return null;
+  const suffix = sinceVisit ? ' since your last visit' : '';
   const up = delta > 0;
   return (
     <span
@@ -206,7 +243,7 @@ function RankDelta({ delta }: { delta: number }) {
         'inline-flex animate-fade-in items-center gap-0.5 rounded px-1 font-mono text-2xs tabular-nums',
         up ? 'bg-info-bg text-info' : 'bg-surface-hover text-fg-subtle',
       )}
-      aria-label={up ? `Moved up ${delta}` : `Moved down ${-delta}`}
+      aria-label={up ? `Moved up ${delta}${suffix}` : `Moved down ${-delta}${suffix}`}
     >
       {up ? <ArrowUp className="size-2.5" aria-hidden="true" /> : <ArrowDown className="size-2.5" aria-hidden="true" />}
       {Math.abs(delta)}
@@ -218,6 +255,7 @@ function ClusterCard({
   cluster,
   score,
   delta,
+  markers,
   selected,
   onSelect,
   signalsById,
@@ -230,7 +268,7 @@ function ClusterCard({
   onClusterAction,
 }: ClusterCardProps) {
   const capability = CAPABILITY_LABELS[cluster.dominantCapabilityRelation];
-  const repos = [...new Set(cluster.mappedModules.map((m) => splitRepoPath(m, primaryRepoFullName).repoFullName).filter(Boolean))];
+  const repos = [...new Map(cluster.mappedModules.map((m) => splitRepoPath(m, primaryRepoFullName).repoFullName).filter(Boolean).map((r) => [repoKey(r), r])).values()];
   const chips = cluster.signalIds.slice(0, MAX_CARD_CHIPS);
 
   return (
@@ -246,13 +284,26 @@ function ClusterCard({
         <div className="flex items-start gap-2.5">
           <span className={cn('mt-px w-6 shrink-0 font-mono text-meta tabular-nums', selected ? 'text-info' : 'text-fg-subtle')}>#{score.rank}</span>
           <h3 className="line-clamp-2 min-w-0 flex-1 text-[13px] font-medium leading-snug text-fg">{cluster.title}</h3>
-          <RankDelta delta={delta} />
+          {markers?.isNew && (
+            <Badge tone="info">
+              New<span className="sr-only"> since your last visit</span>
+            </Badge>
+          )}
+          {delta !== 0 ? <RankDelta delta={delta} /> : <RankDelta delta={markers?.movedBy ?? 0} sinceVisit />}
         </div>
         <div className="mt-1.5 flex items-start gap-3 pl-[34px]">
           <p className="min-w-0 flex-1 text-meta text-fg-subtle">
             <span className="tabular-nums" title="Deduplicated accounts">
               {score.effectiveAccountCount} accts
             </span>
+            {markers && markers.addedSignals > 0 && (
+              <>
+                {' · '}
+                <span className="tabular-nums text-info">
+                  +{markers.addedSignals} signals<span className="sr-only"> since your last visit</span>
+                </span>
+              </>
+            )}
             {' · '}
             <EffortBadge effort={score.effort} />
             {' · '}
@@ -375,14 +426,15 @@ function OverridePanel(props: OverridePanelProps) {
 
 function ModulesEditor({ cluster, score, manifest, primaryRepoFullName, onClusterAction }: OverridePanelProps) {
   const [query, setQuery] = useState('');
-  const manifestSet = useMemo(() => new Set(manifest), [manifest]);
+  const manifestKeys = useMemo(() => new Set(manifest.map((p) => modulePathKey(p, primaryRepoFullName))), [manifest, primaryRepoFullName]);
   const modules = cluster.mappedModules;
 
   const suggestions = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [];
-    return manifest.filter((p) => p.toLowerCase().includes(q) && !modules.includes(p)).slice(0, 6);
-  }, [query, manifest, modules]);
+    const used = new Set(modules.map((m) => modulePathKey(m, primaryRepoFullName)));
+    return manifest.filter((p) => p.toLowerCase().includes(q) && !used.has(modulePathKey(p, primaryRepoFullName))).slice(0, 6);
+  }, [query, manifest, modules, primaryRepoFullName]);
 
   const commit = (mappedModules: string[]) => onClusterAction({ action: 'update_modules', clusterId: cluster.id, mappedModules });
   const add = (path: string) => {
@@ -403,10 +455,7 @@ function ModulesEditor({ cluster, score, manifest, primaryRepoFullName, onCluste
       <ul className="flex flex-col gap-1">
         {modules.map((path) => {
           const parsed = splitRepoPath(path, primaryRepoFullName);
-          const inManifest =
-            manifestSet.has(path) ||
-            manifestSet.has(parsed.path) ||
-            (parsed.repoFullName ? manifestSet.has(`${parsed.repoFullName}:${parsed.path}`) : false);
+          const inManifest = manifestKeys.has(modulePathKey(path, primaryRepoFullName));
           return (
             <li key={path} className="group/row flex items-center gap-2 rounded-md bg-surface px-2 py-1">
               <RepoChip repoFullName={parsed.repoFullName} />

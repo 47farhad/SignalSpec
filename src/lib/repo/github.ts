@@ -160,6 +160,38 @@ async function refreshGitHubOAuthToken(refreshToken: string): Promise<{
   };
 }
 
+const PROACTIVE_REFRESH_WINDOW_MS = 5 * 60 * 1000;
+
+/**
+ * Proactively refreshes an OAuth session when its access token is expired or
+ * within `skewMs` of expiry so SSE routes can attach the rotated cookie before
+ * opening the stream. No-ops when `tokenExpiresAt` or `refreshToken` is absent.
+ */
+export async function ensureFreshGitHubSession(
+  session: GitHubSessionPayload,
+  skewMs: number = PROACTIVE_REFRESH_WINDOW_MS,
+): Promise<{ session: GitHubSessionPayload; refreshed: boolean }> {
+  if (
+    !session.refreshToken ||
+    typeof session.tokenExpiresAt !== "number" ||
+    !Number.isFinite(session.tokenExpiresAt) ||
+    session.tokenExpiresAt > Date.now() + skewMs
+  ) {
+    return { session, refreshed: false };
+  }
+
+  const refreshed = await refreshGitHubOAuthToken(session.refreshToken);
+  return {
+    session: {
+      ...session,
+      accessToken: refreshed.accessToken,
+      refreshToken: refreshed.refreshToken ?? session.refreshToken,
+      tokenExpiresAt: refreshed.tokenExpiresAt ?? session.tokenExpiresAt,
+    },
+    refreshed: true,
+  };
+}
+
 interface GitHubAuthContext {
   mode: "public" | "oauth";
   publicToken?: string;
@@ -649,12 +681,63 @@ export function createOAuthGitHubProvider(
   });
 }
 
+export interface ResolvedGitHubRepoMetadata {
+  fullName: string;
+  defaultBranch: string;
+}
+
+/**
+ * Resolves a repository's canonical `full_name` and `default_branch` from GitHub.
+ * Uses `GITHUB_PUBLIC_PAT` (or unauthenticated fallback) for public repos, and the
+ * user's OAuth session (with automatic 401 refresh) for private/oauth repos.
+ */
+export async function resolveGitHubRepoMetadata(params: {
+  repoFullName: string;
+  repoSource: "public" | "oauth";
+  session?: GitHubSessionPayload;
+  onSessionRefreshed?: (
+    updated: GitHubSessionPayload,
+  ) => Promise<void> | void;
+}): Promise<ResolvedGitHubRepoMetadata> {
+  const { owner, repo, fullName } = parsePublicGitHubRepoUrl(
+    `https://github.com/${params.repoFullName.trim()}`,
+  );
+  const auth: GitHubAuthContext =
+    params.repoSource === "oauth"
+      ? {
+          mode: "oauth",
+          session: params.session ? { ...params.session } : undefined,
+          onSessionRefreshed: params.onSessionRefreshed,
+        }
+      : {
+          mode: "public",
+          publicToken: process.env.GITHUB_PUBLIC_PAT || undefined,
+        };
+
+  const res = await githubFetch(
+    `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+    { method: "GET" },
+    auth,
+  );
+  const info = await parseJsonOrThrow<GitHubRepoInfo>(
+    res,
+    "GitHub repository lookup",
+  );
+
+  return {
+    fullName: info.full_name?.trim() || fullName,
+    defaultBranch: info.default_branch?.trim() || "main",
+  };
+}
+
 interface GitHubUserRepoItem {
   id: number;
   full_name: string;
   owner?: { login?: string };
   default_branch: string;
   private: boolean;
+  fork?: boolean;
+  archived?: boolean;
   description: string | null;
   language?: string | null;
   topics?: string[];
@@ -691,6 +774,8 @@ function mapGitHubUserRepo(item: GitHubUserRepoItem): AccessibleRepo {
       ? item.topics.filter((t): t is string => typeof t === "string")
       : [],
     pushedAt: typeof item.pushed_at === "string" ? item.pushed_at : null,
+    fork: Boolean(item.fork),
+    archived: Boolean(item.archived),
     updatedAt,
   };
 }

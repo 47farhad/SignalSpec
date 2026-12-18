@@ -8,7 +8,9 @@ import {
   parseFeedbackCsv,
   scrubFeedbackInput,
   sha256HexSync,
+  splitFeedbackItems,
   tokenJaccardSimilarity,
+  utf8ByteLength,
 } from "../deduper";
 
 function makeSignal(overrides: Partial<SignalUnit>): SignalUnit {
@@ -327,6 +329,34 @@ describe("deduper.ts — Stage 1 Pure Deterministic Ingestion & Dedup", () => {
       expect(dedup.signals[1].duplicateOfId).toBeNull();
       expect(dedup.signals[2].duplicateOfId).toBe("S-01");
       expect(dedup.signals[3].duplicateOfId).toBeNull();
+    });
+  });
+
+  describe("splitFeedbackItems & utf8ByteLength", () => {
+    it("splits blank-line-separated paragraphs and honors explicit itemLengths", () => {
+      const joined = "Ticket one\n\nwith gap\n\nTicket two";
+      expect(splitFeedbackItems(joined, [20, 10])).toEqual([
+        "Ticket one\n\nwith gap",
+        "Ticket two",
+      ]);
+      expect(splitFeedbackItems("Alpha\n\nBeta\n\nGamma")).toEqual([
+        "Alpha",
+        "Beta",
+        "Gamma",
+      ]);
+    });
+
+    it("falls back to splitting legacy [Source: ...] blocks without itemLengths", () => {
+      const legacy =
+        "[Source: Intercom | Author: a | Segment: default]\nLine 1\n\nLine 2\n\n[Source: Slack | Author: b | Segment: default]\nOther";
+      const items = splitFeedbackItems(legacy);
+      expect(items).toHaveLength(2);
+      expect(items[0]).toContain("Line 1\n\nLine 2");
+      expect(items[1]).toContain("Other");
+    });
+
+    it("measures multi-byte UTF-8 byte lengths accurately", () => {
+      expect(utf8ByteLength("é".repeat(60))).toBe(120);
     });
   });
 });

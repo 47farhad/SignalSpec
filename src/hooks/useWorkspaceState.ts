@@ -135,6 +135,31 @@ export function useWorkspaceState(projectId: string, initialData?: HydratedWorks
     }
   }, [projectId, hydrate]);
 
+  const dataRef = useRef(data);
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
+
+  /**
+   * Quiet background poll: re-hydrates only when a run finished since the last payload; otherwise merges the
+   * status fields so in-flight local edits are untouched. Failures are ignored (the next poll retries).
+   */
+  const pollBackground = useCallback(async (): Promise<{ processed: boolean; count: number; paused: boolean } | null> => {
+    try {
+      const next = await fetchWorkspace(projectId);
+      const prev = dataRef.current?.background;
+      const processed = Boolean(next.background?.lastProcessedAt) && next.background.lastProcessedAt !== prev?.lastProcessedAt;
+      if (processed) hydrate(next);
+      else {
+        const { background, pendingCount, storedCount, sinceLastVisit } = next;
+        setData((cur) => (cur ? { ...cur, background, pendingCount, storedCount, sinceLastVisit } : cur));
+      }
+      return { processed, count: next.background?.lastProcessedCount ?? 0, paused: next.background?.state === 'paused' && prev?.state !== 'paused' };
+    } catch {
+      return null;
+    }
+  }, [projectId, hydrate]);
+
   // ---- Debounced persistence (non-demo workspaces only) -------------------
 
   const persistable = data !== null && data.workspace.ownerType !== 'demo';
@@ -300,8 +325,10 @@ export function useWorkspaceState(projectId: string, initialData?: HydratedWorks
 
   // ---- Stream hydration setters ------------------------------------------
 
-  const setSignalRun = useCallback((latestRun: SignalRunDoc) => {
-    setData((prev) => (prev ? { ...prev, latestRun, workspace: { ...prev.workspace, latestRunId: latestRun.id } } : prev));
+  const setSignalRun = useCallback((latestRun: SignalRunDoc | null) => {
+    setData((prev) =>
+      prev ? { ...prev, latestRun, workspace: { ...prev.workspace, latestRunId: latestRun?.id ?? null } } : prev,
+    );
     setSignalOverrides({});
     setClusterMutations([]);
     setSpecSelections({});
@@ -332,6 +359,11 @@ export function useWorkspaceState(projectId: string, initialData?: HydratedWorks
     workspace: data?.workspace ?? null,
     repoGraph: data?.repoGraph ?? null,
     repoGraphs: data?.repoGraphsByRepo ?? {},
+    background: data?.background ?? null,
+    pendingCount: data?.pendingCount ?? 0,
+    storedCount: data?.storedCount ?? 0,
+    retentionDays: data?.retentionDays ?? 90,
+    sinceLastVisit: data?.sinceLastVisit ?? null,
     manifest,
     loadStatus: loadError?.httpStatus ?? null,
     latestRun: data?.latestRun ?? null,
@@ -358,6 +390,7 @@ export function useWorkspaceState(projectId: string, initialData?: HydratedWorks
     setSignalRun,
     upsertSolutionSet,
     refreshWorkspace,
+    pollBackground,
   };
 }
 

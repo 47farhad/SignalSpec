@@ -40,14 +40,14 @@ export function HeroActions() {
               Sign in with GitHub
             </a>
           )}
-          <p className={caption}>{oauthOff ? 'GitHub sign-in isn’t configured on this server.' : 'Read-only access to the repos you choose · keys stay in this tab'}</p>
+          <p className={caption}>{oauthOff ? 'GitHub sign-in isn’t configured on this server.' : 'Read-only access to the repos you choose'}</p>
         </div>
         <div className="flex flex-col gap-1.5">
           <Link href="/projects/demo-dub?entry=demo" className={buttonClasses(oauthOff ? 'primary' : 'secondary', 'lg')}>
             Explore the demo project
             <ArrowRight className="size-4" aria-hidden="true" />
           </Link>
-          <p className={caption}>No sign-in needed · dubinc/dub, pre-indexed</p>
+          <p className={caption}>No sign-up needed</p>
         </div>
       </div>
     </div>

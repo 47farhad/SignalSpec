@@ -5,7 +5,6 @@ import { Check, ChevronDown, Copy, Download, ExternalLink, Rocket, Terminal } fr
 import type {
   AuthMeResponse,
   CompiledSpecOutput,
-  ImpactedFile,
   LocalBridgeLaunchRequest,
   LocalBridgeLaunchResponse,
   OpportunityCluster,
@@ -13,7 +12,7 @@ import type {
 } from '@/types/signalspec';
 import { buildGitHubIssueUrl } from '@/lib/engine';
 import { Badge, Button, MonoText, SegmentedControl, buttonClasses, cn } from '@/components/ui';
-import { RepoChip, splitRepoPath } from '@/components/projects/RepoChip';
+import { RepoChip, groupFilesByRepo, repoKey } from '@/components/projects/RepoChip';
 
 export interface DualHandoffPanelProps {
   workspaceId: string;
@@ -41,16 +40,6 @@ function downloadMarkdown(filename: string, content: string) {
   anchor.download = filename;
   anchor.click();
   URL.revokeObjectURL(url);
-}
-
-/** Impacted files grouped by repo (first-seen order); the primary repo resolves unqualified paths. */
-function groupByRepo(files: ImpactedFile[], primaryRepo: string): Array<[string, ImpactedFile[]]> {
-  const groups = new Map<string, ImpactedFile[]>();
-  for (const file of files) {
-    const repo = splitRepoPath(file.path, primaryRepo, file.repoFullName).repoFullName;
-    groups.set(repo, [...(groups.get(repo) ?? []), file]);
-  }
-  return [...groups];
 }
 
 function useCopy() {
@@ -151,9 +140,9 @@ export function DualHandoffPanel({
   const { slug, readiness } = compiledSpec;
   const specPath = `.claude/specs/${slug}.md`;
   const unresolved = readiness.totalGatesCount - readiness.resolvedGatesCount;
-  const repoGroups = groupByRepo(compiledSpec.sections.impactedFiles, repoFullName);
+  const repoGroups = groupFilesByRepo(compiledSpec.sections.impactedFiles, repoFullName);
   const singleIssueUrl =
-    repoGroups.length === 1 && repoGroups[0][0] && repoGroups[0][0] !== repoFullName
+    repoGroups.length === 1 && repoGroups[0][0] && repoKey(repoGroups[0][0]) !== repoKey(repoFullName)
       ? buildGitHubIssueUrl({
           repoFullName: repoGroups[0][0],
           title: `[SignalSpec] ${compiledSpec.title}`,

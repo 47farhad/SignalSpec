@@ -59,7 +59,7 @@ const project = (id: string, name: string, repos: ProjectRepoRef[], updatedAt = 
   updatedAt,
 });
 
-const suggestion = (fullName: string, reason: string): RepoSuggestion => ({
+const suggestion = (fullName: string, reason: string, flags: { fork?: boolean; archived?: boolean } = {}): RepoSuggestion => ({
   repo: {
     id: 1,
     fullName,
@@ -71,6 +71,8 @@ const suggestion = (fullName: string, reason: string): RepoSuggestion => ({
     language: 'TypeScript',
     topics: [],
     pushedAt: null,
+    fork: flags.fork ?? false,
+    archived: flags.archived ?? false,
   },
   score: 5,
   reason,
@@ -212,6 +214,61 @@ describe('projects sidebar', () => {
   });
 });
 
+describe('sidebar background status', () => {
+  const now = Date.now();
+  const iso = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+  const withBackground = (base: ProjectDoc, background: Partial<NonNullable<ProjectDoc['background']>>, lastVisitAt?: string) =>
+    ({
+      ...base,
+      background: { state: 'idle', pendingCount: 0, lastProcessedAt: iso(90), lastProcessedCount: 5, failedItemCount: 0, ...background },
+      ...(lastVisitAt ? { lastVisitAt } : {}),
+    }) as ProjectDoc;
+
+  const credential = { provider: 'anthropic', keyLast4: 'a1b2', createdAt: iso(1000), updatedAt: iso(1000) };
+  const mountWith = (projects: ProjectDoc[], account: Handler = () => new Response('{}', { status: 401 })) => {
+    api({
+      'GET /api/projects': () => ({ projects }),
+      'GET /api/account/llm-key': account,
+      'GET /api/billing/entitlement': () => ({ vertexEntitled: false }),
+    });
+    mount();
+  };
+  const rowOf = (name: string) => screen.getByRole('link', { name }).parentElement as HTMLElement;
+
+  it('shows one glyph per project with screen-reader text: paused, processing, waiting pill, unseen dot', async () => {
+    mountWith([
+      withBackground(project('p1', 'Paused one', []), { state: 'paused', pendingCount: 12 }),
+      withBackground(project('p2', 'Busy one', []), { state: 'processing', pendingCount: 3 }),
+      withBackground(project('p3', 'Waiting one', []), { pendingCount: 12 }),
+      withBackground(project('p4', 'Changed one', []), { lastProcessedAt: iso(2) }, iso(60)),
+      withBackground(project('p5', 'Quiet one', []), {}, iso(60)),
+    ]);
+    await screen.findByRole('link', { name: 'Paused one' });
+
+    expect(within(rowOf('Paused one')).getByText('processing paused')).toHaveClass('sr-only');
+    expect(within(rowOf('Busy one')).getByText('processing')).toHaveClass('sr-only');
+    const waiting = within(rowOf('Waiting one'));
+    expect(waiting.getByText('12 items waiting')).toHaveClass('sr-only');
+    expect(waiting.getByText('12')).toBeInTheDocument();
+    expect(within(rowOf('Changed one')).getByText('new changes')).toHaveClass('sr-only');
+    expect(within(rowOf('Quiet one')).queryByTitle(/./)).toBeNull();
+    // A project in several states still shows a single glyph (danger wins over the waiting pill).
+    expect(within(rowOf('Paused one')).queryByText('12 items waiting')).not.toBeInTheDocument();
+  });
+
+  it('hides the waiting pill once a saved key can process the queue', async () => {
+    mountWith([withBackground(project('p3', 'Waiting one', []), { pendingCount: 12 })], () => ({ credential }));
+    await screen.findByRole('link', { name: 'Waiting one' });
+    await waitFor(() => expect(within(sidebar()).getByRole('button', { name: /Anthropic · saved/ })).toBeInTheDocument());
+    expect(within(rowOf('Waiting one')).queryByText('12 items waiting')).not.toBeInTheDocument();
+  });
+
+  it('labels the footer key button by what is configured, including a rejected saved key', async () => {
+    mountWith([project('p1', 'Billing revamp', [])], () => ({ credential: { ...credential, lastError: 'invalid x-api-key' } }));
+    expect(await within(await screen.findByRole('navigation', { name: 'Projects' })).findByRole('button', { name: /Key rejected/ })).toBeInTheDocument();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Project settings dialog
 // ---------------------------------------------------------------------------
@@ -250,6 +307,19 @@ describe('project settings', () => {
     await waitFor(() => expect(sent('PATCH /api/projects/p1')).toHaveLength(1));
     expect(sent('PATCH /api/projects/p1')[0]?.body).toBe(JSON.stringify({ name: 'Billing v2' }));
     expect(await screen.findByRole('link', { name: 'Billing v2' })).toBeInTheDocument();
+  });
+
+  it('marks forks and archived repositories with neutral pills', async () => {
+    const d = await openSettings({
+      'GET /api/repos/suggestions': () => ({
+        suggestions: [suggestion('acme/plain', 'r'), suggestion('acme/forked', 'r', { fork: true }), suggestion('acme/old', 'r', { archived: true })],
+        totalCandidates: 3,
+      }),
+    });
+    const row = (name: string) => d.getByRole('button', { name: `Add ${name}` }).closest('li')!;
+    expect(within(row('acme/forked')).getByText('Fork')).toBeInTheDocument();
+    expect(within(row('acme/old')).getByText('Archived')).toBeInTheDocument();
+    expect(within(row('acme/plain')).queryByText(/^(Fork|Archived)$/)).not.toBeInTheDocument();
   });
 
   it('adds a suggested repo and explains the missing API key instead of indexing', async () => {

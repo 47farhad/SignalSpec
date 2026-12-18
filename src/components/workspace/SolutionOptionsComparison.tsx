@@ -15,7 +15,7 @@ import type {
 import { STRATEGY_LENS_CONFIG } from '@/lib/constants';
 import { Badge, Button, Card, MonoText, cn } from '@/components/ui';
 import { CitationChip, renderTextWithCitations } from '@/components/evidence/CitationChip';
-import { RepoChip, splitRepoPath } from '@/components/projects/RepoChip';
+import { RepoChip, groupFilesByRepo, splitRepoPath } from '@/components/projects/RepoChip';
 import { CAPABILITY_LABELS } from './OpportunityQueuePane';
 
 export interface SolutionOptionsComparisonProps {
@@ -34,16 +34,6 @@ export interface SolutionOptionsComparisonProps {
   generateDisabledReason?: string | null;
   /** Live Stage 4 `SSEProgressRail` owned by the shell. */
   generationRail?: ReactNode;
-}
-
-/** Impacted files grouped by repo, in first-seen order. */
-function groupFilesByRepo(files: ImpactedFile[], primaryRepo: string): Array<[string, ImpactedFile[]]> {
-  const groups = new Map<string, ImpactedFile[]>();
-  for (const file of files) {
-    const repo = splitRepoPath(file.path, primaryRepo, file.repoFullName).repoFullName;
-    groups.set(repo, [...(groups.get(repo) ?? []), file]);
-  }
-  return [...groups];
 }
 
 export const ARCHETYPE_LABELS: Record<SolutionArchetype, string> = {

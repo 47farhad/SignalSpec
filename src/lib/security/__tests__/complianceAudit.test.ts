@@ -4,7 +4,8 @@
  * Combines static codebase verification across `src/` with behavioral security
  * and deterministic math proofs covering all 6 mandatory compliance domains:
  *  1. Zero `git clone` & Zero `shell: true` execution
- *  2. Zero logging, persistence, or `localStorage` of secrets / BYOK / consumer OAuth / raw private code
+ *  2. Zero logging, plaintext persistence, or `localStorage` of secrets / BYOK / consumer OAuth / raw private code
+ *     (opt-in saved BYOK keys are stored only as owner-bound AES-256-GCM ciphertext)
  *  3. Strict private tenant cache isolation (`ownerGithubId`), lazy 24h anon expiry, 150 KB cap & Firestore `(default)` DB
  *  4. SSRF defense & cryptographic XML prompt-injection defense + Stage 0 35k token ceiling
  *  5. Exact deterministic engine math (Stages 1, 3, 4, 5), pure isomorphism, zero real payment processor/paywalls
@@ -312,6 +313,63 @@ describe("Compliance Domain 2 — Secrets, BYOK, Consumer OAuth, GitHub OAuth & 
     const validKey = "sk-ant-api03-validconsolekey1234567890";
     expect(isForbiddenConsumerOAuthToken(validKey)).toBe(false);
     expect(validateBYOKKey(validKey)).toBeNull();
+  });
+
+  it("persists opt-in saved BYOK keys only as owner-bound AES-256-GCM ciphertext and never returns them", async () => {
+    const files = await collectSourceFiles(SRC_ROOT, { excludeTests: true });
+
+    // Plaintext keys stay confined: only the credential store touches `apiKey` in lib/db,
+    // and only it calls the at-rest encrypt/decrypt helpers (defined in crypto.ts).
+    const dbApiKeyFiles = files
+      .filter((f) => f.relPath.startsWith("lib/db/") && /\bapiKey\b/.test(stripComments(f.content)))
+      .map((f) => f.relPath);
+    expect(dbApiKeyFiles).toEqual(["lib/db/llmCredentials.ts"]);
+    const helperFiles = files
+      .filter((f) => /\b(?:en|de)cryptApiKeyAtRest\(/.test(stripComments(f.content)))
+      .map((f) => f.relPath)
+      .sort();
+    expect(helperFiles).toEqual(["lib/db/llmCredentials.ts", "lib/security/crypto.ts"]);
+
+    const typesFile = files.find((f) => f.relPath === "types/signalspec.ts")!;
+    const credentialDocBody = /export interface LLMCredentialDoc \{([\s\S]*?)\n\}/.exec(typesFile.content)?.[1] ?? "";
+    expect(credentialDocBody).toContain("ciphertext: string;");
+    expect(credentialDocBody).not.toMatch(/\bapiKey\b/);
+
+    const savedKey = "sk-ant-api03-compliancesavedkey1234567890";
+    const { PUT, GET } = await import("@/app/api/account/llm-key/route");
+    const cookie = `${SESSION_COOKIES.GITHUB_SESSION_COOKIE}=${encryptPayload({
+      githubUserId: "31337",
+      githubLogin: "auditor",
+      accessToken: "ghu_compliance_token_1234567890",
+      issuedAt: Date.now(),
+    } satisfies GitHubSessionPayload)}`;
+    const putRes = await PUT(
+      new NextRequest("http://127.0.0.1:3000/api/account/llm-key", {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ provider: "anthropic", apiKey: savedKey }),
+      }),
+    );
+    expect(putRes.status).toBe(200);
+    const getRes = await GET(
+      new NextRequest("http://127.0.0.1:3000/api/account/llm-key", { headers: { cookie } }),
+    );
+    const responses = `${await putRes.text()}${await getRes.text()}`;
+    expect(responses).not.toContain(savedKey);
+    expect(responses).not.toContain("ciphertext");
+
+    const stored = JSON.stringify(Array.from(globalThis.__signalspecMemoryDb?.docs.entries() ?? []));
+    expect(stored).toContain("users/31337/llmCredentials/default");
+    expect(stored).not.toContain(savedKey);
+
+    const consumerRes = await PUT(
+      new NextRequest("http://127.0.0.1:3000/api/account/llm-key", {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ provider: "anthropic", apiKey: "sk-ant-oat01-consumer-oauth-token-1234567890" }),
+      }),
+    );
+    expect(consumerRes.status).toBe(400);
   });
 
   it("strips API keys, GitHub tokens, Google keys, Bearer tokens, JWTs, and synthetic BYOK keys from error traces", async () => {
@@ -1142,7 +1200,7 @@ describe("Compliance Domain 5 — Exact Deterministic Math, Isomorphism & Zero B
     expect(billingViolations).toEqual([]);
   });
 
-  it("keeps the mock checkout stateless: no DB/console/localStorage imports and no card data in response or cookie", async () => {
+  it("keeps mock checkout card data out of storage: DB access only via the entitlement store, no console/localStorage, no card data in response or cookie", async () => {
     const allFiles = await collectSourceFiles(SRC_ROOT, { excludeTests: true });
     const checkoutFiles = allFiles.filter(
       (f) =>
@@ -1154,7 +1212,7 @@ describe("Compliance Domain 5 — Exact Deterministic Math, Isomorphism & Zero B
     for (const file of checkoutFiles) {
       const code = stripComments(file.content);
       expect(code, file.relPath).not.toMatch(
-        /from\s+["'](?:@\/lib\/db\/|@google-cloud\/firestore)/,
+        /from\s+["'](?:@\/lib\/db\/(?!llmCredentials["'])|@google-cloud\/firestore)/,
       );
       expect(code, file.relPath).not.toMatch(/\bconsole\./);
       expect(code, file.relPath).not.toMatch(/\blocalStorage\b/);
@@ -1178,8 +1236,10 @@ describe("Compliance Domain 5 — Exact Deterministic Math, Isomorphism & Zero B
     const setCookie = res.headers.get("set-cookie") ?? "";
     const serialized = `${setCookie}${await res.text()}`;
     expect(setCookie).toContain(SESSION_COOKIES.VERTEX_ENTITLEMENT_COOKIE);
+    const stored = JSON.stringify(Array.from(globalThis.__signalspecMemoryDb?.docs.entries() ?? []));
     for (const secret of ["4242004242424242", "4242 0042", "12/99", "737"]) {
       expect(serialized).not.toContain(secret);
+      expect(stored).not.toContain(secret);
     }
   });
 });

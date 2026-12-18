@@ -11,8 +11,9 @@ import type {
   SignalUnit,
   SignalUserOverrides,
 } from '@/types/signalspec';
-import { getEffectiveSignal } from '@/lib/engine';
+import { getEffectiveSignal, mergeRepoManifests } from '@/lib/engine';
 import { Badge, Button, DrawerShell, Input, MonoText, SegmentedControl, cn } from '@/components/ui';
+import { RepoChip, modulePathKey, splitRepoPath } from '@/components/projects/RepoChip';
 
 export interface EvidenceDrawerProps {
   open: boolean;
@@ -22,7 +23,9 @@ export interface EvidenceDrawerProps {
   highlightedSignalId: string | null;
   onSelectSignal?: (signalId: string | null) => void;
   activeCluster?: OpportunityCluster | null;
-  repoGraph?: RepoGraph | null;
+  /** Indexed repo graphs keyed by `owner/repo`; modules resolve to their own repo (unqualified → primary). */
+  repoGraphs?: Record<string, RepoGraph>;
+  primaryRepoFullName?: string;
   onUpdateSignalOverride: (signalId: string, patch: SignalUserOverrides) => void;
 }
 
@@ -79,12 +82,13 @@ interface SignalCardProps {
   signal: SignalUnit;
   active: boolean;
   manifest: readonly string[];
+  primaryRepoFullName: string;
   datalistId: string;
   onLocate: () => void;
   onUpdate: (patch: SignalUserOverrides) => void;
 }
 
-function SignalCard({ signal, active, manifest, datalistId, onLocate, onUpdate }: SignalCardProps) {
+function SignalCard({ signal, active, manifest, primaryRepoFullName, datalistId, onLocate, onUpdate }: SignalCardProps) {
   const effective = getEffectiveSignal(signal);
   const [moduleDraft, setModuleDraft] = useState('');
   const overrideKeys = Object.keys(signal.userOverrides ?? {}) as (keyof SignalUserOverrides)[];
@@ -92,7 +96,8 @@ function SignalCard({ signal, active, manifest, datalistId, onLocate, onUpdate }
   function addModule() {
     const next = moduleDraft.trim();
     setModuleDraft('');
-    if (!next || effective.mappedModules.includes(next)) return;
+    const key = modulePathKey(next, primaryRepoFullName);
+    if (!next || effective.mappedModules.some((m) => modulePathKey(m, primaryRepoFullName) === key)) return;
     onUpdate({ mappedModules: [...effective.mappedModules, next] });
   }
 
@@ -206,23 +211,27 @@ function SignalCard({ signal, active, manifest, datalistId, onLocate, onUpdate }
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        {effective.mappedModules.map((path) => (
-          <span
-            key={path}
-            title={path}
-            className="inline-flex h-6 min-w-0 max-w-full items-center gap-1 rounded-md bg-surface-sunken pl-1.5 font-mono text-2xs text-fg-muted"
-          >
-            <span className="truncate">{path}</span>
-            <button
-              type="button"
-              aria-label={`Remove ${path} from ${signal.id}`}
-              onClick={() => onUpdate({ mappedModules: effective.mappedModules.filter((m) => m !== path) })}
-              className="focus-ring rounded px-1 text-fg-subtle hover:text-fg"
+        {effective.mappedModules.map((module) => {
+          const { repoFullName, path } = splitRepoPath(module, primaryRepoFullName);
+          return (
+            <span
+              key={module}
+              title={module}
+              className="inline-flex h-6 min-w-0 max-w-full items-center gap-1 rounded-md bg-surface-sunken pl-1.5 font-mono text-2xs text-fg-muted"
             >
-              <X className="size-3" aria-hidden="true" />
-            </button>
-          </span>
-        ))}
+              <RepoChip repoFullName={repoFullName} />
+              <span className="truncate">{path}</span>
+              <button
+                type="button"
+                aria-label={`Remove ${module} from ${signal.id}`}
+                onClick={() => onUpdate({ mappedModules: effective.mappedModules.filter((m) => m !== module) })}
+                className="focus-ring rounded px-1 text-fg-subtle hover:text-fg"
+              >
+                <X className="size-3" aria-hidden="true" />
+              </button>
+            </span>
+          );
+        })}
         <Input
           mono
           list={manifest.length > 0 ? datalistId : undefined}
@@ -251,10 +260,19 @@ export function EvidenceDrawer({
   highlightedSignalId,
   onSelectSignal,
   activeCluster,
-  repoGraph,
+  repoGraphs,
+  primaryRepoFullName = '',
   onUpdateSignalOverride,
 }: EvidenceDrawerProps) {
   const datalistId = useId();
+  const manifest = useMemo(
+    () =>
+      mergeRepoManifests(
+        Object.fromEntries(Object.entries(repoGraphs ?? {}).map(([repo, graph]) => [repo, graph.canonicalManifest])),
+        { qualifySingleRepo: false },
+      ),
+    [repoGraphs],
+  );
   const rootRef = useRef<HTMLDivElement>(null);
   const [scope, setScope] = useState<Scope>(activeCluster ? 'cluster' : 'all');
   const [query, setQuery] = useState('');
@@ -403,7 +421,8 @@ export function EvidenceDrawer({
                 key={signal.id}
                 signal={signal}
                 active={activeId === signal.id}
-                manifest={repoGraph?.canonicalManifest ?? []}
+                manifest={manifest}
+                primaryRepoFullName={primaryRepoFullName}
                 datalistId={datalistId}
                 onLocate={() => select(signal.id)}
                 onUpdate={(patch) => onUpdateSignalOverride(signal.id, patch)}
@@ -412,9 +431,9 @@ export function EvidenceDrawer({
           </section>
         </div>
 
-        {repoGraph && (
+        {manifest.length > 0 && (
           <datalist id={datalistId}>
-            {repoGraph.canonicalManifest.map((path) => (
+            {manifest.map((path) => (
               <option key={path} value={path} />
             ))}
           </datalist>

@@ -12,10 +12,10 @@ import {
   listAllAccessibleRepos,
 } from "@/lib/repo/github";
 import {
+  attachGitHubSessionCookie,
   clearGitHubSessionCookie,
   readGitHubSession,
   redactSecrets,
-  writeGitHubSessionCookie,
 } from "@/lib/security/crypto";
 import type {
   GitHubSessionPayload,
@@ -115,11 +115,10 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       limit,
     });
 
-    const res = NextResponse.json<RepoSuggestionsResponse>(result);
-    if (refreshedSession) {
-      writeGitHubSessionCookie(res, refreshedSession);
-    }
-    return res;
+    return attachGitHubSessionCookie(
+      NextResponse.json<RepoSuggestionsResponse>(result),
+      refreshedSession,
+    );
   } catch (err) {
     if (err instanceof GitHubReauthRequiredError) {
       const res = NextResponse.json(
@@ -131,25 +130,31 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     }
 
     if (err instanceof GitHubApiError) {
-      return NextResponse.json(
-        {
-          error: redactSecrets(err.message),
-          code: err.code,
-        },
-        { status: err.status >= 400 && err.status < 600 ? err.status : 502 },
+      return attachGitHubSessionCookie(
+        NextResponse.json(
+          {
+            error: redactSecrets(err.message),
+            code: err.code,
+          },
+          { status: err.status >= 400 && err.status < 600 ? err.status : 502 },
+        ),
+        refreshedSession,
       );
     }
 
-    return NextResponse.json(
-      {
-        error: redactSecrets(
-          err instanceof Error
-            ? err.message
-            : "Failed to load repository suggestions.",
-        ),
-        code: "REPO_SUGGESTIONS_FAILED",
-      },
-      { status: 500 },
+    return attachGitHubSessionCookie(
+      NextResponse.json(
+        {
+          error: redactSecrets(
+            err instanceof Error
+              ? err.message
+              : "Failed to load repository suggestions.",
+          ),
+          code: "REPO_SUGGESTIONS_FAILED",
+        },
+        { status: 500 },
+      ),
+      refreshedSession,
     );
   }
 }

@@ -3,13 +3,15 @@
 import { useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useParams, usePathname, useRouter } from 'next/navigation';
-import { ArrowUpRight, ChevronRight, Github, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
-import type { ProjectDoc, ProjectRepoRef } from '@/types/signalspec';
+import { ArrowUpRight, ChevronRight, Github, LoaderCircle, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
+import type { ProjectListItem, ProjectRepoRef } from '@/types/signalspec';
 import { DEFAULT_PROVIDER_MODELS, DEMO_WORKSPACE_ID } from '@/lib/constants';
 import { SignalSpecMark } from '@/components/landing/LandingHeader';
 import { Button, MonoText, buttonClasses, cn } from '@/components/ui';
+import { useProcessingMode } from '@/hooks/useAccountKey';
 import { useBYOKKeys } from '@/hooks/useBYOKKeys';
 import { repoStatus, useRequiredProjects, type RepoIndexStatus } from '@/hooks/useProjects';
+import { sidebarGlyph, type SidebarGlyph } from './BackgroundStatus';
 import { RepoStatusDot } from './RepoChip';
 import { MANAGE_GITHUB_ACCESS_URL, projectsApi } from './projectsApi';
 
@@ -29,12 +31,35 @@ const DEMO_REPO: ProjectRepoRef = {
 
 const initials = (name: string) => name.trim().slice(0, 2).toUpperCase() || '?';
 
+type ListedProject = Pick<ProjectListItem, 'id' | 'name' | 'repos' | 'background' | 'lastVisitAt'>;
+
+/** One status glyph per project row; always has `sr-only` text and a `title`. */
+function StatusGlyphView({ glyph }: { glyph: SidebarGlyph }) {
+  const mark =
+    glyph.kind === 'spinner' ? (
+      <LoaderCircle className="size-3 animate-spin text-info" aria-hidden="true" />
+    ) : glyph.kind === 'waiting' ? (
+      <span aria-hidden="true" className="rounded-full bg-warning-bg px-1.5 font-mono text-2xs tabular-nums text-warning">
+        {glyph.count}
+      </span>
+    ) : (
+      <span aria-hidden="true" className={cn('size-1.5 rounded-full', glyph.kind === 'danger' ? 'bg-danger-solid' : 'bg-info-solid')} />
+    );
+  return (
+    <span title={glyph.label} className="inline-flex shrink-0 items-center px-0.5">
+      {mark}
+      <span className="sr-only">{glyph.label}</span>
+    </span>
+  );
+}
+
 export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNavigate }: ProjectsSidebarProps) {
   const ctx = useRequiredProjects();
   const router = useRouter();
   const pathname = usePathname();
   const { projectId: activeId } = useParams<{ projectId?: string }>();
   const byok = useBYOKKeys();
+  const processing = useProcessingMode(ctx.auth.status === 'ready' && ctx.auth.me.authenticated);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
@@ -89,11 +114,17 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
     if (!ctx.indexRepo(projectId, repo)) byok.openBYOKModal();
   }
 
+  const saved = processing.credential;
+  const sessionLabel = byok.hasActiveKey && byok.settings ? DEFAULT_PROVIDER_MODELS[byok.settings.provider].label : byok.hasPasscode ? 'Passcode' : null;
+  const keyRejected = !sessionLabel && Boolean(saved?.lastError);
   const keyLabel =
-    byok.hasActiveKey && byok.settings ? DEFAULT_PROVIDER_MODELS[byok.settings.provider].label : byok.hasPasscode ? 'Passcode' : 'Add key';
+    sessionLabel ??
+    (saved ? (saved.lastError ? 'Key rejected' : `${DEFAULT_PROVIDER_MODELS[saved.provider].label} · saved`) : processing.vertex.accountEntitled ? 'Vertex AI' : 'Add key');
+  const keyDot = keyRejected ? 'bg-danger-solid' : ctx.hasCredentials || saved || processing.vertex.accountEntitled ? 'bg-success-solid' : 'bg-warning-solid';
 
-  function renderProject(project: Pick<ProjectDoc, 'id' | 'name' | 'repos'>, demo = false) {
+  function renderProject(project: ListedProject, demo = false) {
     const active = project.id === activeId;
+    const glyph = demo ? null : sidebarGlyph(project, processing.mode);
     const open = expanded[project.id] ?? active;
     const listId = `project-repos-${project.id}`;
     return (
@@ -117,6 +148,7 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
           >
             {project.name}
           </Link>
+          {glyph && <StatusGlyphView glyph={glyph} />}
           {!demo && (
             <button
               type="button"
@@ -298,7 +330,7 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
 
       <div className="sticky bottom-0 flex flex-col gap-1 border-t border-line bg-canvas px-3 py-2">
         <Button size="sm" variant="ghost" className="justify-start" onClick={byok.openBYOKModal} title="Bring your own key">
-          <span aria-hidden="true" className={cn('size-1.5 rounded-full', ctx.hasCredentials ? 'bg-success-solid' : 'bg-warning-solid')} />
+          <span aria-hidden="true" className={cn('size-1.5 rounded-full', keyDot)} />
           {keyLabel}
         </Button>
         {signedIn && githubUser ? (

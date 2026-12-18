@@ -184,6 +184,7 @@ function DemoReplay({ onComplete, className }: { onComplete?: () => void; classN
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== 'Escape') return;
+      event.preventDefault();
       clearInterval(interval);
       finishRef.current();
     }

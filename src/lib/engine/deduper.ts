@@ -550,21 +550,92 @@ function redactLineWithSegments(
   };
 }
 
-function formatStructuredRows(
-  rows: StructuredFeedbackRow[],
+/** Canonical separator between accumulated feedback items in `rawInputTruncated`. */
+export const CORPUS_ITEM_SEPARATOR = "\n\n" as const;
+
+const UTF8_ENCODER = new TextEncoder();
+
+/** Returns the exact UTF-8 byte length of a string (browser + server safe). */
+export function utf8ByteLength(text: string): number {
+  return UTF8_ENCODER.encode(text).byteLength;
+}
+
+function formatStructuredRow(
+  row: StructuredFeedbackRow,
   defaultSourceLabel: string
 ): string {
-  const blocks: string[] = [];
+  const source = (row.sourceLabel || defaultSourceLabel || "Feedback").trim();
+  const author = row.authorId?.trim() || "unknown";
+  const segment: SignalSegment = row.segment ?? "default";
+  const header = `[Source: ${source} | Author: ${author} | Segment: ${segment}]`;
+  return `${header}\n${row.text}`;
+}
 
-  for (const row of rows) {
-    const source = (row.sourceLabel || defaultSourceLabel || "Feedback").trim();
-    const author = row.authorId?.trim() || "unknown";
-    const segment: SignalSegment = row.segment ?? "default";
-    const header = `[Source: ${source} | Author: ${author} | Segment: ${segment}]`;
-    blocks.push(`${header}\n${row.text}`);
+/** Formats structured feedback rows (CSV or inbox) into canonical corpus text blocks. */
+export function formatStructuredRows(
+  rows: readonly StructuredFeedbackRow[],
+  defaultSourceLabel: string
+): string {
+  return rows
+    .map((row) => formatStructuredRow(row, defaultSourceLabel))
+    .join(CORPUS_ITEM_SEPARATOR);
+}
+
+/**
+ * Splits raw feedback text into individual items ordered oldest-first.
+ *
+ * When valid `itemLengths` (UTF-16 code-unit lengths of items joined by `"\n\n"`)
+ * are supplied from a stored `SignalRunDoc`, slices exact boundaries so items
+ * containing embedded blank lines are never split mid-item.
+ */
+export function splitFeedbackItems(
+  rawText: string,
+  itemLengths?: readonly number[]
+): string[] {
+  if (!rawText) return [];
+
+  if (itemLengths && itemLengths.length > 0) {
+    const sepLen = CORPUS_ITEM_SEPARATOR.length;
+    const expectedLen =
+      itemLengths.reduce((sum, n) => sum + n, 0) +
+      sepLen * (itemLengths.length - 1);
+    if (
+      expectedLen === rawText.length &&
+      itemLengths.every((n) => Number.isInteger(n) && n >= 0)
+    ) {
+      const items: string[] = [];
+      let cursor = 0;
+      let valid = true;
+      for (let i = 0; i < itemLengths.length; i++) {
+        const len = itemLengths[i];
+        items.push(rawText.slice(cursor, cursor + len));
+        cursor += len;
+        if (i < itemLengths.length - 1) {
+          if (rawText.slice(cursor, cursor + sepLen) !== CORPUS_ITEM_SEPARATOR) {
+            valid = false;
+            break;
+          }
+          cursor += sepLen;
+        }
+      }
+      if (valid) {
+        return items.filter((item) => item.trim().length > 0);
+      }
+    }
   }
 
-  return blocks.join("\n\n");
+  const trimmedStart = rawText.trimStart();
+  if (/^\[Source: /.test(trimmedStart)) {
+    return trimmedStart
+      .split(/(?:\r?\n[ \t]*\r?\n)+(?=\[Source: )/)
+      .map((block) => block.trim())
+      .filter((block) => block.length > 0);
+  }
+
+  return rawText
+    .split(/(?:\r?\n[ \t]*\r?\n)+/)
+    .map((block) => block.trim())
+    .filter((block) => block.length > 0);
 }
 
 /**

@@ -406,6 +406,10 @@ export const FIRESTORE_COLLECTIONS = {
   SOLUTION_SETS: "solutionSets",
   COMPILED_SPECS: "compiledSpecs",
   INBOX: "inbox",
+  SIGNALS: "signals",
+  ISSUES: "issues",
+  INGEST_CHANGELOG: "ingestChangelog",
+  PROJECT_VISITS: "projectVisits",
   RATE_LIMITS: "rateLimits",
 } as const;
 
@@ -413,4 +417,57 @@ export const FIRESTORE_COLLECTIONS = {
 export const INBOX_LIMITS = {
   MAX_ITEMS_PER_WORKSPACE: 100,
   MAX_ITEM_TEXT_BYTES: 8_192,
+} as const;
+
+// ============================================================================
+// Account Model Credentials & Background Ingestion Tick (MASTER_PLAN §8, §10, §11)
+// ============================================================================
+
+/** Account-scoped subcollections under `users/{githubUserId}` and workspace ingest state. */
+export const ACCOUNT_COLLECTIONS = {
+  LLM_CREDENTIALS: "llmCredentials",
+  ENTITLEMENTS: "entitlements",
+  INGEST_STATE: "ingestState",
+} as const;
+
+/** Limits for `POST /api/internal/ingest-tick` (Cloud Run request timeout is 300 s). */
+export const INGEST_TICK_LIMITS = {
+  MAX_PROJECTS_PER_TICK: 20,
+  /** Maximum eligible pending workspaces scanned per tick to find up to `MAX_PROJECTS_PER_TICK` runnable ones. */
+  MAX_CANDIDATES_PER_TICK: 200,
+  TICK_BUDGET_MS: 240_000,
+  PER_PROJECT_BUDGET_MS: 60_000,
+  MIN_PROJECT_BUDGET_MS: 15_000,
+  MAX_ITEMS_PER_PROJECT: 50,
+  MAX_RUNS_PER_PROJECT_PER_DAY: 24,
+  LEASE_TTL_MS: 5 * 60_000,
+  /** Backoff applied before re-checking a workspace whose owner has no background model. */
+  SKIP_BACKOFF_NO_MODEL_MS: 60 * 60_000,
+  /** Backoff applied before re-checking a workspace with no indexed repository. */
+  SKIP_BACKOFF_UNINDEXED_MS: 60 * 60_000,
+} as const;
+
+// ============================================================================
+// 9. Incremental Feedback Ingestion, Retention & Since-Last-Visit Constants
+// ============================================================================
+
+/** Days stored feedback items are retained before pruning during processing/rebuild. */
+export const FEEDBACK_RETENTION_DAYS = 90 as const;
+
+/** Minutes after a project open during which refreshes keep the same `lastVisitAt` baseline. */
+export const SINCE_LAST_VISIT_GRACE_MIN = 30 as const;
+
+/** Scheduled interval (minutes) between automatic background ingestion ticks. */
+export const BACKGROUND_PROCESS_INTERVAL_MIN = 15 as const;
+
+/** Per-batch Stage 1 extraction, rebuild overlap, and storage guardrails. */
+export const INGEST_BATCH_LIMITS = {
+  MAX_ITEMS_PER_BATCH: 20,
+  MAX_BATCH_BYTES: 32 * 1024,
+  MAX_STORED_ITEMS_PER_WORKSPACE: 2_000,
+  MAX_CHANGE_LOG_ENTRIES: 50,
+  /** Minimum signal-set Jaccard overlap required to preserve an issue ID across rebuild. */
+  OVERLAP_MATCH_THRESHOLD: 0.4,
+  /** Backoff delay (ms) advertised when retrying after a transient provider error. */
+  TRANSIENT_RETRY_DELAY_MS: 15 * 60_000,
 } as const;

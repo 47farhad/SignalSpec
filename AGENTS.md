@@ -12,10 +12,10 @@ Read first: [`README.md`](README.md) (overview), [`docs/MASTER_PLAN.md`](docs/MA
 ## Hard rules (spec-locked, covered by `complianceAudit.test.ts`)
 - Shared types live in `src/types/signalspec.ts` and constants in `src/lib/constants.ts`; treat as frozen contracts — change deliberately, update tests.
 - `src/lib/engine/*` is pure and deterministic (no `node:*` imports, runs on client and server). LLMs never compute scores or `sourceOffset`.
-- No `git clone`, no `shell: true`, no `console.*`, no `localStorage`. BYOK keys only in `sessionStorage`; never accept `claude.ai` consumer OAuth tokens.
+- No `git clone`, no `shell: true`, no `console.*`, no `localStorage`. BYOK keys live in browser `sessionStorage` by default. Signed-in GitHub users may opt in to save their key to their account: encrypted at rest (AES-256-GCM, key HKDF-derived from `SESSION_ENCRYPTION_KEY`, AAD bound to user + provider) under `users/{githubUserId}/llmCredentials` via `encryptApiKeyAtRest` only — never logged or returned, used only for that user's background ingestion, deletable. Never accept `claude.ai` consumer OAuth tokens.
 - Private repo source is never persisted or logged; tenant-scoped Firestore paths (`users/{githubUserId}/...`).
 - Local Agent Bridge is dev-only with 4 guardrails; must stay disabled in production.
-- No real payment processors (no Stripe SDK / checkout sessions) and no paywall on BYOK providers. The only paid gate is the server-enforced **mock** Vertex AI entitlement (test card, encrypted cookie) — see `docs/VERTEX_PAYMENT_PLAN.md`. Card data is never persisted or logged.
+- No real payment processors (no Stripe SDK / checkout sessions) and no paywall on BYOK providers. The only paid gate is the server-enforced **mock** Vertex AI entitlement (test card, encrypted cookie; for signed-in users also `users/{githubUserId}/entitlements/vertex` for background use) — see `docs/VERTEX_PAYMENT_PLAN.md`. Card data is never persisted or logged.
 - Prioritization formula and lens table: MASTER_PLAN §6 Stage 3. UI rubric (Paper & Ink light theme, semantic color only, mono for ids/paths/scores, `tabular-nums`): [`docs/WORKSPACE_UI_UX_REDESIGN.md`](docs/WORKSPACE_UI_UX_REDESIGN.md) + [`docs/PROJECTS_UI_UX.md`](docs/PROJECTS_UI_UX.md) + MASTER_PLAN §3.
 
 ## Conventions

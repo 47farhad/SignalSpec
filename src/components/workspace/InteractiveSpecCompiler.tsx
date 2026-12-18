@@ -6,14 +6,13 @@ import type {
   CompiledSpecOutput,
   DecisionChoice,
   DecisionGatePatch,
-  ImpactedFile,
   RiskLevel,
   SignalUnit,
 } from '@/types/signalspec';
 import { AGENT_READINESS_WEIGHTS } from '@/lib/constants';
 import { Badge, MonoText, ProgressBar, cn, type BadgeTone } from '@/components/ui';
 import { CitationChip, renderTextWithCitations } from '@/components/evidence/CitationChip';
-import { RepoChip, splitRepoPath } from '@/components/projects/RepoChip';
+import { RepoChip, groupFilesByRepo, splitRepoPath } from '@/components/projects/RepoChip';
 import { FileStatusBadge } from './SolutionOptionsComparison';
 
 export interface InteractiveSpecCompilerProps {
@@ -48,14 +47,7 @@ export function InteractiveSpecCompiler({
   onSetGateChoice,
 }: InteractiveSpecCompilerProps) {
   const { sections, activeGateChoices } = compiledSpec;
-  const fileGroups = useMemo(() => {
-    const groups = new Map<string, ImpactedFile[]>();
-    for (const file of sections.impactedFiles) {
-      const repo = splitRepoPath(file.path, primaryRepoFullName, file.repoFullName).repoFullName;
-      groups.set(repo, [...(groups.get(repo) ?? []), file]);
-    }
-    return [...groups];
-  }, [sections.impactedFiles, primaryRepoFullName]);
+  const fileGroups = useMemo(() => groupFilesByRepo(sections.impactedFiles, primaryRepoFullName), [sections.impactedFiles, primaryRepoFullName]);
 
   // Which gate injected each patched line → `Patched via DG-01` tags.
   const patchSource = useMemo(() => {

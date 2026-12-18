@@ -74,6 +74,9 @@ const config: Config = {
         },
         'progress-pulse': { '0%, 100%': { opacity: '1' }, '50%': { opacity: '0.55' } },
         'progress-indeterminate': { from: { transform: 'translateX(-100%)' }, to: { transform: 'translateX(250%)' } },
+        // Landing hero: one orchestrated load sequence (slips rise, phrases get marked, issue + spec follow).
+        rise: { from: { opacity: '0', transform: 'translateY(12px)' }, to: { opacity: '1', transform: 'translateY(0)' } },
+        mark: { from: { backgroundSize: '0% 100%' }, to: { backgroundSize: '100% 100%' } },
       },
       animation: {
         'fade-in': 'fade-in 160ms ease-out',
@@ -83,6 +86,8 @@ const config: Config = {
         'patch-flash': 'patch-flash 1.8s ease-out',
         'progress-pulse': 'progress-pulse 1.4s ease-in-out infinite',
         'progress-indeterminate': 'progress-indeterminate 1.2s ease-in-out infinite',
+        rise: 'rise 700ms cubic-bezier(0.2, 0.8, 0.2, 1) both',
+        mark: 'mark 600ms ease-out both',
       },
     },
   },

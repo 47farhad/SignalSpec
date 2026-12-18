@@ -24,6 +24,8 @@ function makeRepo(
     language: null,
     topics: [],
     pushedAt: "2025-01-01T00:00:00.000Z", // old by default (no recency boost)
+    fork: false,
+    archived: false,
     updatedAt: "2025-01-01T00:00:00.000Z",
     ...overrides,
   };
@@ -281,6 +283,37 @@ describe("engine/repoSuggester — deterministic repository suggestion scorer", 
       expect(byName.suggestions.map((s) => s.repo.fullName)).toEqual([
         "other/legacy-payments",
       ]);
+    });
+
+    it("skips archived repos in unfiltered suggestions while still returning them via query", () => {
+      const candidates = [
+        makeRepo("acme/billing-api"),
+        makeRepo("acme/billing-legacy", { archived: true, description: "Old billing" }),
+        makeRepo("acme/billing-fork", { fork: true }),
+      ];
+
+      const unfiltered = suggestRepos({
+        candidates,
+        projectName: "Billing",
+        nowMs: NOW_MS,
+      });
+      expect(unfiltered.totalCandidates).toBe(2);
+      expect(unfiltered.suggestions.map((s) => s.repo.fullName)).not.toContain(
+        "acme/billing-legacy",
+      );
+      expect(unfiltered.suggestions.map((s) => s.repo.fullName)).toContain(
+        "acme/billing-fork",
+      );
+
+      const searched = suggestRepos({
+        candidates,
+        projectName: "Billing",
+        query: "legacy",
+        nowMs: NOW_MS,
+      });
+      expect(searched.totalCandidates).toBe(1);
+      expect(searched.suggestions[0].repo.fullName).toBe("acme/billing-legacy");
+      expect(searched.suggestions[0].repo.archived).toBe(true);
     });
   });
 });

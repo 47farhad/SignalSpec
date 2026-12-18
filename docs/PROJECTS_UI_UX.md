@@ -42,7 +42,7 @@ Vocabulary in UI copy: **Project**, **Repositories / repos**, **Feedback**, **Is
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│ ◰ SignalSpec v0.1    Pipeline  Compare                [ Sign in with GitHub ] │  LandingHeader
+│ ◰ SignalSpec   How it works  Why SignalSpec  Privacy   GitHub [Try the demo] │  LandingHeader
 ├──────────────────────────────────────────────────────────────────────────┤
 │  for technical founders & product engineers                              │
 │  Codebase-aware product decisions & executable specs        (h1, kept)   │
@@ -193,7 +193,7 @@ Pane hiding is CSS only (`hidden xl:flex` etc.); both panes stay mounted (redesi
 ## 4. Component inventory
 
 ### 4.1 Reused as-is
-`src/components/ui/*` (Button, Badge, Card, Input, Kbd, MonoText, ProgressBar, SegmentedControl), `evidence/CitationChip.tsx`, `evidence/EvidenceDrawer.tsx` (feedback is project-wide, no repo logic), `workspace/StrategyLensSwitcher.tsx`, `workspace/SSEProgressRail.tsx`, `modals/BYOKSettingsModal.tsx`, `modals/MockCheckoutPanel.tsx`, `modals/GlobalModalsHost.tsx`, `modals/RepoGraphDrawer.tsx` (opened per repo from the sidebar), `landing/PipelineArchitecturePreview.tsx`, `landing/CompetitiveWedgeMatrix.tsx`.
+`src/components/ui/*` (Button, Badge, Card, Input, Kbd, MonoText, ProgressBar, SegmentedControl), `evidence/CitationChip.tsx`, `evidence/EvidenceDrawer.tsx` (feedback is project-wide, no repo logic), `workspace/StrategyLensSwitcher.tsx`, `workspace/SSEProgressRail.tsx`, `modals/BYOKSettingsModal.tsx`, `modals/MockCheckoutPanel.tsx`, `modals/GlobalModalsHost.tsx`, `modals/RepoGraphDrawer.tsx` (opened per repo from the sidebar).
 
 ### 4.2 Adapted (smallest diff)
 | File | Change |
@@ -205,7 +205,7 @@ Pane hiding is CSS only (`hidden xl:flex` etc.); both panes stay mounted (redesi
 | `workspace/OpportunityQueuePane.tsx` | Copy (`Issues`, `{n} issues`, empty state), RepoChip in meta, selection → route push. |
 | `workspace/SolutionOptionsComparison.tsx` | Eyebrow `Issue #N`, "Touches" line, RepoChip on file rows, files grouped by repo in details, button `Solve this issue`, facts `… files in N repos` (only when N > 1). |
 | `workspace/InteractiveSpecCompiler.tsx` | Section 2 table grouped by repo. Nothing else. |
-| `workspace/FeedbackIngestionPanel.tsx` | Title `Add feedback`; description adds "Feedback is shared by every repo in this project."; posts with `projectId`; shows bytes already used by the project (`ByteGauge`). |
+| `workspace/FeedbackIngestionPanel.tsx` | Title and submit button `Add feedback`; description explains feedback is added to the project's rolling 150 KB corpus (shared by every repo) and re-analyzed together; shows `Project feedback: X KB of 150 KB` gauge alongside the per-submission gauge (150 KB cap per batch) and quiet note "Oldest feedback will drop off to make room." when the batch plus current corpus would exceed 150 KB. |
 | `handoff/DualHandoffPanel.tsx` | Per-repo blocks (§4.5). |
 | `hooks/useWorkspaceState.ts` | Holds `repoGraphs: Record<repoFullName, RepoGraph>` instead of one graph; module/path helpers split `owner/repo:path`. |
 | `app/workspace/[id]/page.tsx` | Becomes the redirect (§2). |
@@ -284,7 +284,7 @@ Index/Retry/Add feedback/Solve buttons are replaced by `Configure BYOK Key` (exa
 | `1` `2` `3` | Strategy lens | project pages (existing) |
 | `j` / `k` | Next / previous issue (navigates URL, keeps rank order of the active lens) | project pages with issues |
 | `[` | Collapse / expand sidebar | app shell |
-| `Esc` | Close top overlay (existing stack); cancel inline project create/rename | — |
+| `Esc` | Close top overlay (existing stack); cancel inline project create/rename; otherwise return from an issue to the list | — |
 | `↵` | Submit inline create / rename | sidebar, dialog |
 
 Show `j`/`k` and `[` as `Kbd` hints in `title` attributes only (no always-on hint chips, per redesign P3).
@@ -352,4 +352,4 @@ Constants: `MAX_REPOS_PER_PROJECT = 5`. Path verification checks each `ImpactedF
 - Writing to GitHub (creating GitHub issues/PRs via API) — handoff stays copy/download/pre-filled URL.
 - Local Agent Bridge for multi-repo issues.
 - Anonymous (signed-out) project creation; new paywalls or billing; dark mode.
-- Landing page visual redesign beyond the hero CTA swap.
+- Landing page visual redesign beyond the hero CTA swap (done separately 2026-12-18: product-first landing — `HeroVisual`, `LensDemo`; the pipeline diagram and competitor matrix were removed).

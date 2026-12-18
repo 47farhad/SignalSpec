@@ -383,6 +383,48 @@ describe("structuredClient.ts — BYOK Auth, Forbidden OAuth Guard, Fallback Rat
       expect(typed.message).toContain("[REDACTED_API_KEY]");
       expect(typed.stack ?? "").not.toContain("supersecretkeyvalue9999999999");
     }
+
+    // abortSignal is forwarded and aborts fail fast without retrying
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let preAttempts = 0;
+    await expect(
+      generateStructuredObject({
+        ctx,
+        tier: "fast",
+        schema,
+        system: "sys",
+        prompt: "prompt",
+        maxRetries: 2,
+        abortSignal: preAborted.signal,
+        runner: async <T>() => {
+          preAttempts++;
+          return { ok: true } as T;
+        },
+      }),
+    ).rejects.toMatchObject({ code: "LLM_ABORTED", retryable: false });
+    expect(preAttempts).toBe(0);
+
+    const midAborted = new AbortController();
+    let midAttempts = 0;
+    await expect(
+      generateStructuredObject({
+        ctx,
+        tier: "fast",
+        schema,
+        system: "sys",
+        prompt: "prompt",
+        maxRetries: 2,
+        abortSignal: midAborted.signal,
+        runner: async (args) => {
+          midAttempts++;
+          expect(args.abortSignal).toBe(midAborted.signal);
+          midAborted.abort();
+          throw Object.assign(new Error("aborted"), { name: "AbortError" });
+        },
+      }),
+    ).rejects.toMatchObject({ code: "LLM_ABORTED", retryable: false });
+    expect(midAttempts).toBe(1);
   });
 });
 

@@ -248,9 +248,17 @@ fi
 # ------------------------------------------------------------------------------
 echo "==> [6/7] Deploying ${SERVICE_NAME} to Cloud Run..."
 SECRETS_CSV="$(IFS=,; echo "${SECRET_MOUNTS[*]}")"
-ENV_VARS="GOOGLE_CLOUD_PROJECT=${PROJECT_ID},NEXT_PUBLIC_GITHUB_APP_SLUG=${GITHUB_APP_SLUG},ENABLE_LOCAL_AGENT_BRIDGE=false,GOOGLE_VERTEX_PROJECT=${PROJECT_ID},GOOGLE_VERTEX_LOCATION=global"
+INGEST_TICK_SA_EMAIL="${INGEST_TICK_SA_EMAIL:-signalspec-scheduler@${PROJECT_ID}.iam.gserviceaccount.com}"
+INGEST_TICK_AUDIENCE="${INGEST_TICK_AUDIENCE:-}"
+ENV_VARS="GOOGLE_CLOUD_PROJECT=${PROJECT_ID},NEXT_PUBLIC_GITHUB_APP_SLUG=${GITHUB_APP_SLUG},ENABLE_LOCAL_AGENT_BRIDGE=false,GOOGLE_VERTEX_PROJECT=${PROJECT_ID},GOOGLE_VERTEX_LOCATION=global,INGEST_TICK_SA_EMAIL=${INGEST_TICK_SA_EMAIL}"
 if [[ -n "${APP_URL}" ]]; then
   ENV_VARS="${ENV_VARS},NEXT_PUBLIC_APP_URL=${APP_URL}"
+  if [[ -z "${INGEST_TICK_AUDIENCE}" ]]; then
+    INGEST_TICK_AUDIENCE="${APP_URL%/}/api/internal/ingest-tick"
+  fi
+fi
+if [[ -n "${INGEST_TICK_AUDIENCE}" ]]; then
+  ENV_VARS="${ENV_VARS},INGEST_TICK_AUDIENCE=${INGEST_TICK_AUDIENCE}"
 fi
 
 gcloud run deploy "${SERVICE_NAME}" \
@@ -286,11 +294,12 @@ if [[ -z "${SERVICE_URL}" ]]; then
 fi
 
 if [[ -z "${APP_URL}" ]]; then
-  echo "    Setting NEXT_PUBLIC_APP_URL=${SERVICE_URL} on Cloud Run service..."
+  TICK_AUD="${INGEST_TICK_AUDIENCE:-${SERVICE_URL%/}/api/internal/ingest-tick}"
+  echo "    Setting NEXT_PUBLIC_APP_URL=${SERVICE_URL} and INGEST_TICK_AUDIENCE=${TICK_AUD} on Cloud Run service..."
   gcloud run services update "${SERVICE_NAME}" \
     --project="${PROJECT_ID}" \
     --region="${REGION}" \
-    --update-env-vars="NEXT_PUBLIC_APP_URL=${SERVICE_URL}" \
+    --update-env-vars="NEXT_PUBLIC_APP_URL=${SERVICE_URL},INGEST_TICK_AUDIENCE=${TICK_AUD}" \
     --quiet
 fi
 

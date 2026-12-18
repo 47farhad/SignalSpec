@@ -89,7 +89,7 @@ export function FeedbackSourcesTab({
         </div>
 
         <p className="text-meta text-fg-subtle">
-          Simulated SaaS adapters normalize customer threads into your workspace inbox before Stage 1 verification.
+          Simulated SaaS adapters normalize customer threads into this project’s feedback before processing.
         </p>
 
         <div className="flex flex-col gap-2">
@@ -262,9 +262,9 @@ export function FeedbackSourcesTab({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Inbox className="size-3.5 text-fg-subtle" aria-hidden="true" />
-            <h3 className="text-[13px] font-medium text-fg">Workspace inbox</h3>
+            <h3 className="text-[13px] font-medium text-fg">Waiting to be processed</h3>
             <span className="rounded-full bg-surface-hover px-2 py-0.5 font-mono text-2xs tabular-nums text-fg-muted">
-              {inbox.unreadCount} unread
+              {inbox.unreadCount}
             </span>
           </div>
           {inbox.items.length > 0 && !readOnly && (
@@ -290,7 +290,7 @@ export function FeedbackSourcesTab({
           <p className="rounded-xl bg-surface-sunken px-3.5 py-4 text-meta text-fg-subtle">
             {readOnly
               ? 'Demo workspace inbox is read-only. Create a workspace from a repo to sync sources or fire live webhooks.'
-              : 'Inbox is empty. Sync a sandbox channel above or fire a simulated webhook event.'}
+              : 'Nothing waiting. New feedback from connected sources and webhooks lands here.'}
           </p>
         ) : (
           <ul className="divide-y divide-line rounded-xl border border-line bg-surface-sunken px-3.5">
@@ -312,7 +312,7 @@ export function FeedbackSourcesTab({
             ))}
             {inbox.unreadItems.length > 5 && (
               <li className="py-2 text-meta tabular-nums text-fg-subtle">
-                +{inbox.unreadItems.length - 5} more unread signals ready to ingest
+                +{inbox.unreadItems.length - 5} more waiting to be processed
               </li>
             )}
           </ul>

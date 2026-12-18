@@ -17,9 +17,12 @@ SignalSpec is the *feasibility & decision layer* between raw customer evidence a
 
 ```
 Stage 0  Index repo (zero git clone, 3-tier token-budgeted map)      POST /api/repos/index   (SSE)
-Stage 1  Ingest feedback: scrub, verbatim-verify quotes, dedupe      POST /api/signals/run   (SSE)
-Stage 2  Cluster, map to modules, detect contradictions
+Stage 1  Store feedback once (90-day retention)                      POST /api/projects/[id]/feedback
+         Incremental 15-min background processing (saved key/Vertex) POST /api/internal/ingest-tick
+         Interactive run / full issue rebuild                        POST /api/signals/run | /api/projects/[id]/rebuild (SSE)
+Stage 2  Incrementally assign / cluster issues & contradictions
 Stage 3  Deterministic prioritization (Strategy Lenses, E0 effort)   pure client+server math
+         "Since your last visit" change summary                      POST /api/projects/[id]/visit
 Stage 4  On-demand 2–3 solution options, file paths verified         POST /api/clusters/[id]/solve (SSE)
 Stage 5  Interactive spec compiler (Decision Gates → Readiness %)    pure client
          → Dual handoff: coding-agent CLI / engineer packet
@@ -39,7 +42,7 @@ Key invariants: LLMs never compute scores or quote offsets (deterministic code d
 | `/projects/[projectId]` | Project overview, setup checklist, prioritized issues rail |
 | `/projects/[projectId]/issues/[issueId]` | 4-chapter issue detail (Issue → Approach → Decisions → Ship) |
 
-BYOK = bring your own Anthropic / Gemini / OpenAI key, kept only in browser `sessionStorage` and sent per request. Consumer `claude.ai` OAuth tokens are never accepted.
+BYOK = bring your own Anthropic / Gemini / OpenAI key, kept in browser `sessionStorage` per request by default; signed-in users can opt in to save an encrypted key (AES-256-GCM at rest) or unlock test-mode Vertex AI for 15-minute background ingestion. Consumer `claude.ai` OAuth tokens are never accepted.
 
 ## Tech stack
 

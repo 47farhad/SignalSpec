@@ -8,8 +8,12 @@ export const BYOK_STORAGE_KEY = 'signalspec_byok_v1';
 export const OPEN_BYOK_EVENT = 'signalspec:open-byok';
 export const BYOK_CHANGED_EVENT = 'signalspec:byok-changed';
 
-function requestOverlay(eventName: string): boolean {
-  return !window.dispatchEvent(new CustomEvent(eventName, { cancelable: true }));
+export interface OpenBYOKOptions {
+  provider?: LLMProviderId;
+}
+
+function requestOverlay(eventName: string, detail?: OpenBYOKOptions): boolean {
+  return !window.dispatchEvent(new CustomEvent(eventName, { cancelable: true, detail }));
 }
 
 /** Forbidden claude.ai consumer OAuth / session tokens (aligned with server-side guard). */
@@ -136,7 +140,13 @@ export function useBYOKKeys() {
   const buildLLMHeaders = useCallback(() => buildHeadersFromSettings(settings), [settings]);
 
   /** Asks a mounted `GlobalModalsHost` to open the BYOK modal; false if nobody claimed it. */
-  const openBYOKModal = useCallback(() => requestOverlay(OPEN_BYOK_EVENT), []);
+  const openBYOKModal = useCallback((options?: OpenBYOKOptions | unknown) => {
+    const provider =
+      typeof options === 'object' && options !== null && 'provider' in options && isProvider((options as { provider?: unknown }).provider)
+        ? (options as { provider: LLMProviderId }).provider
+        : undefined;
+    return requestOverlay(OPEN_BYOK_EVENT, provider ? { provider } : undefined);
+  }, []);
 
   return {
     settings,

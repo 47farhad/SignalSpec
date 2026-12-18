@@ -245,6 +245,8 @@ export type SignalUserOverrides = Partial<
 export interface SignalUnit {
   /** Stable citation ID ("S-01" .. "S-N"). */
   id: string;
+  /** Source feedback item ID under `workspaces/{id}/inbox/{itemId}` (absent on legacy/demo signals). */
+  feedbackItemId?: string;
   /** Exact substring verified against `scrubbedBuffer`. */
   verbatimQuote: string;
   /** [start, end] offsets inside `scrubbedBuffer`, computed deterministically by verifier.ts. */
@@ -275,6 +277,8 @@ export interface SignalUnit {
   excluded?: boolean;
   /** Human-in-the-loop overrides that take precedence over LLM-assigned tags. */
   userOverrides?: SignalUserOverrides;
+  /** ISO-8601 UTC timestamp when this signal was extracted. */
+  createdAt?: string;
 }
 
 /** Output of Stage 1 deterministic author and Jaccard text-similarity deduplication. */
@@ -349,6 +353,14 @@ export interface OpportunityCluster {
   verifiedEffort?: EffortBreakdown | null;
   /** Provenance list of cluster IDs merged into this cluster by user override. */
   mergedFromClusterIds?: string[];
+  /** True when the user explicitly overrode `mappedModules` via `update_modules`. */
+  manualModules?: boolean;
+  /** True when the user explicitly provided the title (e.g. manual split). */
+  manualTitle?: boolean;
+  /** ISO-8601 UTC timestamp when this issue was created. */
+  createdAt?: string;
+  /** ISO-8601 UTC timestamp when this issue was last modified. */
+  updatedAt?: string;
 }
 
 /** Pure deterministic ranking result produced by `scorer.ts` for a given lens. */
@@ -640,6 +652,18 @@ export interface WorkspaceDoc {
   activeLens: StrategyLens;
   /** Latest Stage 1–2 run document ID under `workspaces/{workspaceId}/runs`. */
   latestRunId?: string | null;
+  /** Monotonic sequence counter for stable signal IDs (`S-01`, `S-02`, ...). */
+  nextSignalSeq?: number;
+  /** Monotonic sequence counter for stable issue IDs (`CL-01`, `CL-02`, ...). */
+  nextIssueSeq?: number;
+  /** Equality-indexed flag for querying workspaces with pending feedback items. */
+  hasPendingFeedback?: boolean;
+  /** ISO-8601 timestamp of the oldest pending feedback item (null when none pending). */
+  oldestPendingAt?: string | null;
+  /** Per-project background processing status summary. */
+  background?: WorkspaceBackgroundStatus;
+  /** ISO-8601 marker stamped once a legacy `latestRun` has been lazily migrated. */
+  migratedToIncrementalAt?: string | null;
   /** ISO-8601 expiry for anonymous Path B workspaces (24h lazy TTL), or null for persistent/demo. */
   expiresAt: string | null;
   /** ISO-8601 UTC timestamp. */
@@ -661,12 +685,20 @@ export interface SignalRunDoc {
   id: string;
   scrubbedInputHash: string;
   extractorVersion: string;
+  /** SHA-256 fingerprint of the indexed repository snapshot set used for this run (cache validation). */
+  repoContextFingerprint?: string;
   rawInputTruncated: string;
+  /** UTF-16 code-unit lengths of each feedback item in `rawInputTruncated` (joined by `"\n\n"`), oldest-first. */
+  corpusItemLengths?: number[];
   scrubbedBuffer: string;
   offsetMap: ScrubbedOffsetSegment[];
   authorDedupVerified: boolean;
   signalUnits: SignalUnit[];
   clusters: OpportunityCluster[];
+  /** Number of oldest feedback items dropped to stay within the 150 KB rolling cap. */
+  droppedItemsCount?: number;
+  /** Total UTF-8 bytes of the oldest feedback items dropped during this run. */
+  droppedBytes?: number;
   /** ISO-8601 UTC timestamp. */
   createdAt: string;
 }
@@ -805,6 +837,10 @@ export interface AccessibleRepo extends PrivateRepoSummary {
   topics: string[];
   /** ISO-8601 UTC timestamp of last push, or null if unavailable. */
   pushedAt: string | null;
+  /** True when the repository is a fork. */
+  fork: boolean;
+  /** True when the repository is archived on GitHub. */
+  archived: boolean;
 }
 
 /** Single deterministically ranked repository suggestion returned by `GET /api/repos/suggestions`. */
@@ -878,8 +914,20 @@ export interface HydratedWorkspacePayload {
   /** Per-repository graphs keyed by canonical `"owner/repo"` for all indexed repos in the project. */
   repoGraphsByRepo: Record<string, RepoGraph>;
   latestRun: SignalRunDoc | null;
+  /** UTF-8 byte length of the project's current rolling feedback corpus (latest run, 0 if none). */
+  feedbackBytesUsed: number;
   solutionSetsByClusterId: Record<string, SolutionSetDoc>;
   compiledSpecsByClusterId: Record<string, CompiledSpecDoc>;
+  /** Server-tracked background processing state for this project. */
+  background: WorkspaceBackgroundStatus;
+  /** Count of feedback items waiting to be processed (`status === "pending"`). */
+  pendingCount: number;
+  /** Count of non-dropped stored feedback items retained in this project. */
+  storedCount: number;
+  /** Retention window in days (`FEEDBACK_RETENTION_DAYS`). */
+  retentionDays: number;
+  /** Changes processed since the signed-in user's `lastVisitAt`, or null on first visit / no changes. */
+  sinceLastVisit: SinceLastVisitSummary | null;
 }
 
 /** Repository descriptor accepted when creating a project or attaching a repository. */
@@ -913,9 +961,12 @@ export interface RemoveProjectRepoRequest {
   repoFullName: string;
 }
 
+/** Project item returned by `GET /api/projects`, optionally annotated with the caller's `lastVisitAt`. */
+export type ProjectListItem = ProjectDoc & { lastVisitAt?: string };
+
 /** Response returned by `GET /api/projects`. */
 export interface ListProjectsResponse {
-  projects: ProjectDoc[];
+  projects: ProjectListItem[];
 }
 
 /** Response returned by `POST /api/projects`, `GET/PATCH /api/projects/[id]`, and `POST/DELETE /api/projects/[id]/repos`. */
@@ -1113,6 +1164,9 @@ export interface InboxFeedbackItem {
   sourceLabel: string;
   receivedAt: string;
   consumedByRunId: string | null;
+  status?: FeedbackItemStatus;
+  processedAt?: string | null;
+  scrubbedText?: string;
 }
 
 /** Incoming webhook payload for `POST /api/webhooks/feedback/[workspaceId]`. */
@@ -1144,4 +1198,228 @@ export interface WorkspaceInboxResponse {
   items: InboxFeedbackItem[];
   unreadCount: number;
   webhookToken: string | null;
+}
+
+// ============================================================================
+// Account Model Credentials & Background Ingestion (MASTER_PLAN §8, §10)
+// ============================================================================
+
+/** Providers whose BYOK key may be saved to an account (Vertex uses the server's ADC instead). */
+export type SavedLLMProviderId = Exclude<LLMProviderId, "vertex">;
+
+/**
+ * Firestore doc `users/{githubUserId}/llmCredentials/default`. The API key is stored only as
+ * AES-256-GCM `ciphertext` (HKDF-derived key, AAD bound to user + provider), never in plaintext.
+ */
+export interface LLMCredentialDoc {
+  provider: SavedLLMProviderId;
+  ciphertext: string;
+  keyLast4: string;
+  modelFast?: string;
+  modelDeep?: string;
+  /** ISO-8601 UTC timestamps. */
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt?: string;
+  /** Redacted reason the last background use failed (e.g. provider rejected the key). */
+  lastError?: string;
+  /** ISO-8601 UTC timestamp when `lastError` was recorded. */
+  rejectedAt?: string;
+}
+
+/** Safe credential metadata returned to the owner (no ciphertext, no plaintext). */
+export type LLMCredentialMetadata = Omit<LLMCredentialDoc, "ciphertext">;
+
+/** Response for `GET|PUT|DELETE /api/account/llm-key`. */
+export interface AccountLLMKeyResponse {
+  credential: LLMCredentialMetadata | null;
+}
+
+/** Request body for `PUT /api/account/llm-key`. */
+export interface SaveAccountLLMKeyRequest {
+  provider: SavedLLMProviderId;
+  apiKey: string;
+  models?: { fast?: string; deep?: string };
+}
+
+/** `GET /api/billing/entitlement` response; account fields are present only when signed in. */
+export interface AccountVertexEntitlementStatus extends VertexEntitlementStatus {
+  accountVertexEntitled?: boolean;
+  accountExpiresAt?: number;
+  /** Unix epoch ms of the most recent expired account entitlement when not currently active. */
+  expiredAt?: number;
+}
+
+/** Firestore doc `workspaces/{workspaceId}/ingestState/lease`: overlap lock + daily run cap. */
+export interface IngestLeaseDoc {
+  holder: string;
+  /** Unix epoch ms; the lease is free once this passes. */
+  expiresAt: number;
+  /** UTC `YYYY-MM-DD` of the `runsToday` window. */
+  day: string;
+  runsToday: number;
+}
+
+// ============================================================================
+// Incremental Feedback Ingestion, Status & Since-Last-Visit (MASTER_PLAN §6, §10, §11)
+// ============================================================================
+
+/** Provider origin of a stored feedback item (external connectors + manual paste/CSV). */
+export type FeedbackItemProvider = FeedbackSourceProvider | "manual" | "csv";
+
+/** Processing lifecycle status of a stored feedback item. */
+export type FeedbackItemStatus = "pending" | "processed" | "quarantined" | "dropped";
+
+/**
+ * Stored feedback item persisted under `workspaces/{id}/inbox/{itemId}`
+ * (evolved from `InboxFeedbackItem` to hold all external and manual feedback).
+ */
+export interface FeedbackItemDoc {
+  id: string;
+  workspaceId: string;
+  provider: FeedbackItemProvider;
+  externalId: string;
+  channelName: string;
+  /** Secret-redacted raw feedback text. */
+  text: string;
+  /** Noise-stripped, secret-redacted text verified against extracted signal quotes. */
+  scrubbedText: string;
+  /** Offset mapping from `scrubbedText` back to `text`. */
+  offsetMap?: ScrubbedOffsetSegment[];
+  authorId: string | null;
+  segment: SignalSegment;
+  sourceLabel: string;
+  receivedAt: string;
+  status: FeedbackItemStatus;
+  processedAt: string | null;
+  /** Full SHA-256 hex digest of the dedupe key (`provider:externalId` or `manual:<content>`). */
+  dedupeKey: string;
+  /** Backward-compatible link to the batch/run ID that processed this item; null while pending. */
+  consumedByRunId: string | null;
+  /** Redacted failure reason when quarantined. */
+  failureReason?: string | null;
+}
+
+/** High-level background processing state displayed per project. */
+export type BackgroundProcessingState =
+  | "idle"
+  | "processing"
+  | "rebuilding"
+  | "paused"
+  | "retrying";
+
+/** Normalized error code surfaced in project background status. */
+export type BackgroundErrorCode =
+  | "KEY_INVALID"
+  | "VERTEX_EXPIRED"
+  | "RATE_LIMITED"
+  | "PROVIDER_ERROR";
+
+/** Last redacted error recorded on a project's background status. */
+export interface BackgroundProcessingError {
+  code: BackgroundErrorCode;
+  message: string;
+  at: string;
+}
+
+/**
+ * Per-project background status stored on `workspaces/{id}.background`.
+ * `processingMode` and `nextRunAt` are computed by the integrator/API layer from
+ * account credentials and `BACKGROUND_PROCESS_INTERVAL_MIN`.
+ */
+export interface WorkspaceBackgroundStatus {
+  state: BackgroundProcessingState;
+  pendingCount: number;
+  lastProcessedAt: string | null;
+  lastProcessedCount: number;
+  failedItemCount: number;
+  startedAt?: string | null;
+  retryAt?: string | null;
+  /** Percentage completion on a 0–100 scale while `state === "rebuilding"`, or null otherwise. */
+  rebuildProgress?: number | null;
+  lastError?: BackgroundProcessingError | null;
+  processingMode?: "saved_key" | "vertex" | "none";
+  nextRunAt?: string | null;
+  /** ISO-8601 timestamp before which the background tick skips this workspace, or null. */
+  nextEligibleAt?: string | null;
+  /** Reason the background tick last skipped and backed off this workspace, or null. */
+  skipReason?: "no_model" | "repo_not_indexed" | null;
+}
+
+/**
+ * Persistent manual cluster merge/split constraints stored at
+ * `workspaces/{id}/ingestState/constraints` and enforced during rebuild.
+ */
+export interface ClusterConstraintsDoc {
+  /** Signal IDs that must remain in the same issue (from manual merges / move-splits). */
+  mustLinkGroups: string[][];
+  /** Unordered pairs `[sigA, sigB]` that must stay in separate issues (from manual splits). */
+  cannotLinkPairs: Array<[string, string]>;
+  updatedAt: string;
+}
+
+/** Per-user per-project visit watermark at `users/{uid}/projectVisits/{projectId}`. */
+export interface ProjectVisitDoc {
+  projectId: string;
+  /** Baseline timestamp used to compute `sinceLastVisit`. */
+  lastVisitAt: string;
+  /** Most recent open timestamp used to apply the 30-min grace window. */
+  lastOpenedAt: string;
+  /** Balanced-lens ranks (`clusterId -> 1-based rank`) recorded at `lastVisitAt`. */
+  ranksAtLastVisit?: Record<string, number>;
+  /**
+   * Frozen baseline of the summary shown on the last fresh open. `sinceLastVisit` is computed from it
+   * (instead of `lastVisitAt`) until dismiss or the next fresh open after the grace window.
+   */
+  summarySince?: string;
+  summaryRanks?: Record<string, number>;
+  updatedAt: string;
+}
+
+/** Compact per-batch change entry at `workspaces/{id}/ingestChangelog/{entryId}`. */
+export interface IngestChangeLogDoc {
+  id: string;
+  at: string;
+  kind: "batch" | "rebuild";
+  newSignals: number;
+  newIssueIds: string[];
+  grownByIssueId: Record<string, number>;
+  ranksBefore: Record<string, number>;
+  ranksAfter: Record<string, number>;
+}
+
+/** Summary of changes processed since a user's `lastVisitAt`. */
+export interface SinceLastVisitSummary {
+  since: string;
+  newSignals: number;
+  newIssueIds: string[];
+  movedIssues: Array<{ id: string; fromRank: number; toRank: number }>;
+  grownIssues: Array<{ id: string; addedSignals: number }>;
+}
+
+/** Request payload for `POST /api/projects/[id]/feedback` (store-only, no LLM). */
+export interface StoreFeedbackRequest {
+  rawText?: string;
+  rows?: StructuredFeedbackRow[];
+  sourceLabel?: string;
+}
+
+/** Response returned by `POST /api/projects/[id]/feedback`. */
+export interface StoreFeedbackResponse {
+  added: number;
+  duplicates: number;
+  pendingCount: number;
+}
+
+/** Request payload for `POST /api/projects/[id]/visit`. */
+export interface RecordVisitRequest {
+  /** When true (explicit dismiss), advances `lastVisitAt` immediately regardless of grace window. */
+  dismiss?: boolean;
+}
+
+/** Response returned by `POST /api/projects/[id]/visit`. */
+export interface RecordVisitResponse {
+  lastVisitAt: string;
+  advanced: boolean;
+  sinceLastVisit: SinceLastVisitSummary | null;
 }

@@ -1,19 +1,19 @@
 'use client';
 
 import { useMemo, useState, type ChangeEvent, type ReactNode } from 'react';
-import { FileSpreadsheet, Play, Sparkles, TriangleAlert } from 'lucide-react';
+import { FileSpreadsheet, Play, Plus, Sparkles, TriangleAlert } from 'lucide-react';
 import type { StructuredFeedbackRow } from '@/types/signalspec';
 import { STAGE_1_LIMITS } from '@/lib/constants';
-import { parseFeedbackCsv } from '@/lib/engine';
-import { inboxItemsToStructuredRows } from '@/lib/sources/adapters';
+import { formatStructuredRows, parseFeedbackCsv, utf8ByteLength } from '@/lib/engine';
 import { useFeedbackInbox, type UseFeedbackInboxResult } from '@/hooks/useFeedbackInbox';
-import { Button, DrawerShell, MonoText, SegmentedControl, cn } from '@/components/ui';
+import { Button, DrawerShell, ModalShell, MonoText, SegmentedControl, cn } from '@/components/ui';
 import { FeedbackSourcesTab } from './FeedbackSourcesTab';
 
-/** Body fields sent to `POST /api/signals/run` (the shell adds the project id as `workspaceId`). */
-export type FeedbackSubmission =
-  | { rawText: string }
-  | { rows: StructuredFeedbackRow[]; inboxItemIds?: string[] };
+/** New feedback sent with "Add to project" / "Process now"; empty means "process what is already waiting". */
+export interface FeedbackSubmission {
+  rawText?: string;
+  rows?: StructuredFeedbackRow[];
+}
 
 export interface FeedbackIngestionPanelProps {
   open: boolean;
@@ -28,11 +28,23 @@ export interface FeedbackIngestionPanelProps {
   repoIndexed: boolean;
   /** Repositories still being indexed; their modules won't be mapped until feedback is re-run. */
   pendingRepos?: string[];
+  /** Items waiting to be processed / stored for the project (`HydratedWorkspacePayload`). */
+  pendingCount: number;
+  storedCount: number;
+  retentionDays: number;
+  /** A model is available for an interactive run (session key, saved key or Vertex AI). */
   hasCredentials: boolean;
   isStreaming: boolean;
+  /** A rebuild is already running. */
+  rebuilding: boolean;
+  /** Inline `BackgroundStatus` line. */
+  statusLine?: ReactNode;
   /** Live Stages 1–2 `SSEProgressRail`, owned by the shell's stream. */
   progressRail: ReactNode;
-  onSubmit: (submission: FeedbackSubmission) => void;
+  /** Stores feedback without a model; resolves to an error message, or `null` on success. */
+  onAdd: (submission: FeedbackSubmission) => Promise<string | null>;
+  onProcess: (submission: FeedbackSubmission) => void;
+  onRebuild: () => void;
   onConfigureKey: () => void;
 }
 
@@ -64,9 +76,7 @@ The dashboard takes 8–10 seconds to load once we have more than a few hundred 
 [Zendesk #8840 · Enterprise · acct: atlas-freight]
 Webhook secret rotation logs us out of every integration at once. We need a grace period where both the old and new secret work.`;
 
-function byteLength(text: string): number {
-  return new TextEncoder().encode(text).length;
-}
+const MAX_KB = Math.round(MAX_BYTES / 1024);
 
 function formatKB(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
@@ -94,7 +104,7 @@ function ByteGauge({ bytes }: { bytes: number }) {
         />
       </div>
       <span className={cn('text-meta tabular-nums', over ? 'text-danger' : 'text-fg-subtle')}>
-        {formatKB(bytes)} of {formatKB(MAX_BYTES)}
+        This batch: {formatKB(bytes)} of {MAX_KB} KB
       </span>
     </div>
   );
@@ -108,10 +118,17 @@ export function FeedbackIngestionPanel({
   readOnly,
   repoIndexed,
   pendingRepos = [],
+  pendingCount,
+  storedCount,
+  retentionDays,
   hasCredentials,
   isStreaming,
+  rebuilding,
+  statusLine,
   progressRail,
-  onSubmit,
+  onAdd,
+  onProcess,
+  onRebuild,
   onConfigureKey,
 }: FeedbackIngestionPanelProps) {
   const internalInbox = useFeedbackInbox(
@@ -124,22 +141,16 @@ export function FeedbackIngestionPanel({
   const [rawText, setRawText] = useState('');
   const [csv, setCsv] = useState<{ fileName: string; text: string; rows: StructuredFeedbackRow[] } | null>(null);
   const [csvError, setCsvError] = useState<string | null>(null);
+  const [confirmRebuild, setConfirmRebuild] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
 
-  const inboxRows = useMemo(
-    () => inboxItemsToStructuredRows(inbox.unreadItems),
-    [inbox.unreadItems],
+  const csvSerializedBytes = useMemo(
+    () => (csv && csv.rows.length > 0 ? utf8ByteLength(formatStructuredRows(csv.rows, 'CSV Upload')) : 0),
+    [csv],
   );
 
-  const inboxSerializedBytes = useMemo(
-    () => (inboxRows.length > 0 ? byteLength(JSON.stringify(inboxRows)) : 0),
-    [inboxRows],
-  );
-
-  const bytes = useMemo(() => {
-    if (tab === 'sources') return inboxSerializedBytes;
-    if (tab === 'paste') return byteLength(rawText);
-    return byteLength(csv?.text ?? '');
-  }, [tab, inboxSerializedBytes, rawText, csv]);
+  const bytes = tab === 'paste' ? utf8ByteLength(rawText) : tab === 'csv' ? csvSerializedBytes : 0;
   const overLimit = bytes > MAX_BYTES;
 
   const csvStats = useMemo(() => {
@@ -166,53 +177,70 @@ export function FeedbackIngestionPanel({
     }
   }
 
-  const hasInput =
-    tab === 'sources'
-      ? inbox.unreadItems.length > 0
-      : tab === 'paste'
-        ? rawText.trim().length > 0
-        : csvStats.total > 0;
+  // The panel's inbox is the same pending store the server counts, so the larger of the two is never stale.
+  const waiting = Math.max(pendingCount, inbox.unreadCount);
+  const submission: FeedbackSubmission | null =
+    tab === 'paste' ? (rawText.trim() ? { rawText } : null) : tab === 'csv' && csv && csv.rows.length > 0 ? { rows: csv.rows } : null;
+  const demoReason = 'The demo project is read-only.';
   const blockedReason = readOnly
     ? 'The demo project is pre-indexed and read-only.'
     : !repoIndexed
       ? 'Index at least one repository first.'
-      : !hasCredentials
-        ? 'Add a BYOK key or reviewer passcode to run extraction.'
-        : null;
-  const canRun = !blockedReason && hasInput && !overLimit && !isStreaming;
+      : null;
+  const noModelReason = 'Needs a saved key, Vertex AI or a session key.';
+  const canProcess = !blockedReason && (submission !== null || waiting > 0) && !overLimit && !isStreaming;
+  const canAdd = !readOnly && submission !== null && !overLimit && !adding;
+  const rebuildReason = readOnly ? demoReason : rebuilding ? 'Already rebuilding.' : !hasCredentials ? noModelReason : null;
 
-  function submit() {
-    if (!canRun) return;
-    if (tab === 'sources') {
-      onSubmit({
-        rows: inboxRows,
-        inboxItemIds: inbox.unreadItems.map((item) => item.id),
-      });
-    } else if (tab === 'paste') {
-      onSubmit({ rawText });
-    } else if (csv) {
-      onSubmit({ rows: csv.rows });
-    }
+  function clearComposer() {
+    setRawText('');
+    setCsv(null);
+    setCsvError(null);
+  }
+
+  async function add() {
+    if (!canAdd || !submission) return;
+    setAdding(true);
+    setAddError(null);
+    const error = await onAdd(submission);
+    setAdding(false);
+    if (error) setAddError(error);
+    else clearComposer();
+  }
+
+  function process() {
+    if (!canProcess) return;
+    onProcess(submission ?? {});
+    clearComposer();
   }
 
   return (
+    <>
     <DrawerShell
       open={open}
       onClose={onClose}
       width="lg"
       title="Add feedback"
-      description="Paste raw tickets, call notes or threads. Feedback is shared by every repo in this project. We strip noise and secrets, then verify every extracted quote word-for-word."
+      description="Feedback is stored in this project and turned into issues automatically."
       footer={
         <>
-          {blockedReason && <span className="mr-auto text-meta text-fg-subtle">{blockedReason}</span>}
+          {(blockedReason || (!submission && waiting === 0 && !readOnly)) && (
+            <span className="mr-auto text-meta text-fg-subtle">{blockedReason ?? 'Nothing waiting.'}</span>
+          )}
           {!readOnly && !hasCredentials ? (
-            <Button size="sm" variant="primary" onClick={onConfigureKey}>
+            <Button size="sm" variant="secondary" onClick={onConfigureKey}>
               Configure BYOK Key
             </Button>
           ) : (
-            <Button size="sm" variant="primary" onClick={submit} disabled={!canRun}>
+            <Button size="sm" variant="secondary" onClick={process} disabled={!canProcess} title={readOnly ? demoReason : undefined}>
               <Play className="size-3.5" aria-hidden="true" />
-              {isStreaming ? 'Running…' : 'Run extraction'}
+              {isStreaming ? 'Processing…' : 'Process now'}
+            </Button>
+          )}
+          {tab !== 'sources' && (
+            <Button size="sm" variant="primary" onClick={() => void add()} disabled={!canAdd} title={readOnly ? demoReason : undefined}>
+              <Plus className="size-3.5" aria-hidden="true" />
+              {adding ? 'Adding…' : 'Add to project'}
             </Button>
           )}
         </>
@@ -229,9 +257,11 @@ export function FeedbackIngestionPanel({
         {!readOnly && repoIndexed && pendingRepos.length > 0 && (
           <p className="rounded-xl bg-surface-sunken p-3 text-meta text-fg-muted">
             {pendingRepos.join(', ')} {pendingRepos.length === 1 ? 'is' : 'are'} not indexed yet — {pendingRepos.length === 1 ? 'its' : 'their'} modules won’t be mapped
-            until you re-run.
+            until the next run.
           </p>
         )}
+
+        {statusLine && <div className="rounded-xl bg-surface-sunken p-3">{statusLine}</div>}
 
         <div className="flex items-center justify-between gap-3">
           <SegmentedControl
@@ -240,7 +270,7 @@ export function FeedbackIngestionPanel({
             value={tab}
             onChange={setTab}
             options={[
-              { value: 'sources', label: 'Sources', badge: inbox.unreadCount > 0 ? inbox.unreadCount : undefined },
+              { value: 'sources', label: 'Sources', badge: waiting > 0 ? waiting : undefined },
               { value: 'paste', label: 'Paste' },
               { value: 'csv', label: 'Upload CSV', badge: csv ? csvStats.total : undefined },
             ]}
@@ -313,15 +343,63 @@ export function FeedbackIngestionPanel({
           </div>
         )}
 
-        <div className="flex flex-col gap-1">
-          <ByteGauge bytes={bytes} />
-          {overLimit && (
-            <p className="text-meta text-danger">Over the 150 KB cap ({formatKB(bytes)}). Trim the input before running.</p>
-          )}
+        {tab !== 'sources' && (
+          <div className="flex flex-col gap-1.5">
+            <ByteGauge bytes={bytes} />
+            {overLimit && (
+              <p className="text-meta text-danger">Over the {MAX_KB} KB cap ({formatKB(bytes)}). Trim the input before adding.</p>
+            )}
+            {addError && (
+              <p role="alert" className="text-meta text-danger">
+                {addError}
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
+          <p className="text-[13px] text-fg" title={`Items older than ${retentionDays} days are deleted automatically.`}>
+            <span className="font-medium">Stored feedback</span>{' '}
+            <span className="text-fg-muted">
+              <MonoText className="tabular-nums">{storedCount.toLocaleString('en-US')}</MonoText> items · kept {retentionDays} days
+            </span>
+          </p>
+          <Button size="sm" variant="ghost" onClick={() => setConfirmRebuild(true)} disabled={rebuildReason !== null} title={rebuildReason ?? undefined}>
+            Rebuild issues
+          </Button>
         </div>
 
         {progressRail}
       </div>
     </DrawerShell>
+    <ModalShell
+      open={confirmRebuild}
+      onClose={() => setConfirmRebuild(false)}
+      size="sm"
+      title="Rebuild all issues?"
+      footer={
+        <>
+          <Button variant="ghost" size="sm" onClick={() => setConfirmRebuild(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => {
+              setConfirmRebuild(false);
+              onRebuild();
+            }}
+          >
+            Rebuild issues
+          </Button>
+        </>
+      }
+    >
+      <p className="text-body text-fg-muted">
+        SignalSpec re-groups all {storedCount.toLocaleString('en-US')} stored items from scratch and recomputes scores. Your manual merges and splits are kept.
+        Issue numbers may change. Your current issues stay visible until it finishes.
+      </p>
+    </ModalShell>
+    </>
   );
 }

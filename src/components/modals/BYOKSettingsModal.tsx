@@ -1,15 +1,19 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { ChevronRight, Eye, EyeOff, Info, Lock } from 'lucide-react';
 import type { LLMProviderId } from '@/types/signalspec';
 import { DEFAULT_PROVIDER_MODELS } from '@/lib/constants';
 import { Button, Input, ModalShell, SegmentedControl } from '@/components/ui';
+import { useAccountKey } from '@/hooks/useAccountKey';
 import { useBYOKKeys, validateBYOKKey } from '@/hooks/useBYOKKeys';
 import { useVertexEntitlement } from '@/hooks/useVertexEntitlement';
 import { MockCheckoutPanel } from './MockCheckoutPanel';
+import { SavedKeyCard } from './SavedKeyCard';
 
 const PROVIDER_ORDER: readonly LLMProviderId[] = ['anthropic', 'google', 'openai', 'vertex'];
+type KeepChoice = 'session' | 'account';
+
 const KEY_PLACEHOLDERS: Partial<Record<LLMProviderId, string>> = {
   anthropic: 'sk-ant-api…',
   google: 'AIza…',
@@ -19,16 +23,17 @@ const KEY_PLACEHOLDERS: Partial<Record<LLMProviderId, string>> = {
 export interface BYOKSettingsModalProps {
   open: boolean;
   onClose: () => void;
+  initialProvider?: LLMProviderId;
 }
 
-export function BYOKSettingsModal({ open, onClose }: BYOKSettingsModalProps) {
+export function BYOKSettingsModal({ open, onClose, initialProvider }: BYOKSettingsModalProps) {
   if (!open) return null;
-  return <BYOKSettingsForm onClose={onClose} />;
+  return <BYOKSettingsForm onClose={onClose} initialProvider={initialProvider} />;
 }
 
-function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
+function BYOKSettingsForm({ onClose, initialProvider }: { onClose: () => void; initialProvider?: LLMProviderId }) {
   const { settings, saveSettings, clearSettings } = useBYOKKeys();
-  const [provider, setProvider] = useState<LLMProviderId>(settings?.provider ?? 'anthropic');
+  const [provider, setProvider] = useState<LLMProviderId>(initialProvider ?? settings?.provider ?? 'anthropic');
   const [apiKey, setApiKey] = useState(settings?.apiKey ?? '');
   const [modelFast, setModelFast] = useState(settings?.modelFast ?? '');
   const [modelDeep, setModelDeep] = useState(settings?.modelDeep ?? '');
@@ -36,15 +41,22 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
   const [reveal, setReveal] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const entitlement = useVertexEntitlement();
+  const account = useAccountKey();
+  const [keep, setKeep] = useState<KeepChoice>('session');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const keyInputRef = useRef<HTMLInputElement>(null);
   // Advanced settings start open when any of them already has a value; never re-forced after the user toggles.
   const [advancedOpen] = useState(() => Boolean(settings?.modelFast || settings?.modelDeep || settings?.demoPasscode));
 
   const isVertex = provider === 'vertex';
   const models = DEFAULT_PROVIDER_MODELS[provider];
   const keyError = validateBYOKKey(apiKey);
+  const toAccount = keep === 'account' && account.signedIn && !isVertex;
+  const saved = account.credential;
   const canSave = isVertex
     ? entitlement.status === 'entitled'
-    : !keyError && (apiKey.trim().length > 0 || passcode.trim().length > 0);
+    : !keyError && !busy && (apiKey.trim().length > 0 || (!toAccount && passcode.trim().length > 0));
 
   function changeProvider(next: LLMProviderId) {
     setProvider(next);
@@ -52,8 +64,23 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
     setModelDeep('');
   }
 
-  function onSubmit(event: FormEvent<HTMLFormElement>) {
+  function replaceSaved() {
+    if (saved && saved.provider !== provider) changeProvider(saved.provider);
+    setKeep('account');
+    keyInputRef.current?.focus();
+  }
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (toAccount) {
+      setBusy(true);
+      setSubmitError(null);
+      const result = await account.save({ provider, apiKey: apiKey.trim(), models: { fast: modelFast.trim() || undefined, deep: modelDeep.trim() || undefined } });
+      setBusy(false);
+      if (result.ok) onClose();
+      else setSubmitError(result.error);
+      return;
+    }
     const result = saveSettings({ provider, apiKey, modelFast, modelDeep, demoPasscode: passcode });
     if (result.ok) onClose();
     else setSubmitError(result.error);
@@ -70,6 +97,7 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
 
   const shownError = keyError ?? submitError;
   const labelClass = 'text-meta font-medium text-fg';
+  const loginHref = `/api/auth/github/login?returnTo=${encodeURIComponent(window.location.pathname)}`;
 
   return (
     <ModalShell
@@ -77,7 +105,7 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       size="md"
       title="Bring your own key"
-      description="Powers indexing, extraction and solving. Sent with each request, never stored on our servers."
+      description="Powers indexing, extraction, solving and background processing."
       footer={
         <>
           <Button variant="danger" size="sm" className="mr-auto" onClick={onClear} disabled={!settings}>
@@ -87,12 +115,12 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
             Cancel
           </Button>
           <Button type="submit" form="byok-settings-form" variant="primary" size="sm" disabled={!canSave}>
-            Save to session
+            {toAccount ? 'Save to account' : 'Save to session'}
           </Button>
         </>
       }
     >
-      <form id="byok-settings-form" className="flex flex-col gap-5" onSubmit={onSubmit} noValidate>
+      <form id="byok-settings-form" className="flex flex-col gap-5" onSubmit={(event) => void onSubmit(event)} noValidate>
         <fieldset className="flex flex-col gap-2">
           <legend className={`mb-2 ${labelClass}`}>Provider</legend>
           <SegmentedControl
@@ -109,8 +137,27 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
           </p>
         </fieldset>
 
+        {!isVertex && saved && (
+          <SavedKeyCard
+            credential={saved}
+            vertexEntitled={entitlement.accountEntitled}
+            onReplace={replaceSaved}
+            onDelete={async () => {
+              const result = await account.remove();
+              if (result.ok) setNotice('Saved key deleted.');
+              return result;
+            }}
+            onDeleted={() => keyInputRef.current?.focus()}
+          />
+        )}
+        {notice && (
+          <p role="status" className="text-meta text-fg-muted">
+            {notice}
+          </p>
+        )}
+
         {isVertex ? (
-          <MockCheckoutPanel entitlement={entitlement} />
+          <MockCheckoutPanel entitlement={entitlement} signedIn={account.signedIn} savedKeyProvider={saved?.provider} />
         ) : (
           <div className="flex flex-col gap-2">
             <label htmlFor="byok-api-key" className={labelClass}>
@@ -119,6 +166,7 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
             <div className="relative">
               <Input
                 id="byok-api-key"
+                ref={keyInputRef}
                 data-autofocus
                 mono
                 type={reveal ? 'text' : 'password'}
@@ -146,7 +194,48 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
             <p id="byok-key-feedback" role={shownError ? 'alert' : undefined} className="min-h-4 text-meta text-danger">
               {shownError}
             </p>
+            {account.status === 'signed_out' && (
+              <p className="text-meta text-fg-subtle">
+                <a href={loginHref} className="focus-ring rounded text-info underline-offset-2 hover:underline">
+                  Sign in
+                </a>{' '}
+                to save a key for background processing.
+              </p>
+            )}
           </div>
+        )}
+
+        {!isVertex && account.signedIn && (
+          <fieldset className="flex flex-col gap-2">
+            <legend className={`mb-1 ${labelClass}`}>Keep this key</legend>
+            {(
+              [
+                ['session', 'This tab only', 'Sent with each request and cleared when you close this tab.'],
+                ['account', 'Save to my account for background processing', 'Encrypted at rest and used only to process your projects’ feedback while you’re away. Never shown again. Delete it any time.'],
+              ] as const
+            ).map(([value, title, hint]) => (
+              <label key={value} className="flex cursor-pointer items-start gap-2">
+                <input
+                  type="radio"
+                  name="byok-keep"
+                  value={value}
+                  checked={keep === value}
+                  onChange={() => setKeep(value)}
+                  aria-describedby={`byok-keep-${value}`}
+                  className="mt-0.5 accent-info-solid"
+                />
+                <span className="flex flex-col">
+                  <span className="text-[13px] text-fg">{title}</span>
+                  <span id={`byok-keep-${value}`} className="text-meta text-fg-subtle">
+                    {hint}
+                  </span>
+                </span>
+              </label>
+            ))}
+            {toAccount && saved && saved.provider !== provider && (
+              <p className="text-meta text-fg-subtle">Replaces your saved {DEFAULT_PROVIDER_MODELS[saved.provider].label} key.</p>
+            )}
+          </fieldset>
         )}
 
         <details open={advancedOpen} className="group/adv">
@@ -221,7 +310,9 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
 
         <p className="flex items-center gap-2 text-meta text-fg-subtle">
           <Lock className="size-3 shrink-0" aria-hidden="true" />
-          Stored in this browser tab&apos;s sessionStorage only · never persisted or logged
+          {toAccount
+            ? 'Encrypted on our server · never shown again or logged'
+            : 'Stored in this browser tab’s sessionStorage only · never persisted or logged'}
         </p>
       </form>
     </ModalShell>

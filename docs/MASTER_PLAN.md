@@ -159,45 +159,26 @@ AI coding agents (Claude Code, Cursor, Windsurf, Linear Agent) have compressed t
 - **Output (`RepoGraph`):** `canonicalManifest`, `moduleMap`, `dataModelSummary`, `architecturalGuardrails`, `productCapabilityMap` (plain-English map of what the product *currently* does vs. does not do), `commitSha`, `indexerVersion`, `tokenCount`.
 - **Multi-Repo Projects:** When `projectId` (or a multi-repo `workspaceId`) is passed, `POST /api/repos/index` indexes ONE attached repository (`repoFullName` / `repoUrl` must already exist in `project.repos` with matching `repoSource`, after owner check), reuses the per-repo snapshot cache (`publicRepoSnapshots/…` or `users/{uid}/repoSnapshots/…`), and persists `repoSnapshotPath` onto that `ProjectRepoRef` (syncing top-level primary mirror fields only when it is `repos[0]`).
 
-### Stage 1: Feedback Ingestion & Anti-Garbage-In Defenses (`POST /api/signals/run` — SSE)
-1. **Pre-LLM Noise Scrubbing & Secret Redaction (`src/lib/engine/deduper.ts`):**
+### Stage 1: Feedback Ingestion & Anti-Garbage-In Defenses (`POST /api/projects/[id]/feedback` + `POST /api/signals/run` — SSE)
+1. **Store-Once Feedback Queue & Pre-LLM Scrubbing (`src/lib/engine/deduper.ts`, `src/lib/db/firestore.ts`):**
    - Strip email signatures, support greetings, ticket headers, and low-signal replies (`"Thanks!"`, `"+1"`, `"bump"`).
-   - Redact obvious credentials (`sk-...`, `ghp_...`, `ghu_...`, `Bearer ...`, JWTs) before LLM transmission.
-   - Produce a canonical `scrubbedBuffer` AND a deterministic offset mapping back to raw input.
-   - Support raw text paste AND CSV upload (auto-detecting author/account/source/segment columns).
-2. **Exact-Span Verbatim Verification (`src/lib/engine/verifier.ts`):**
-   - LLM splits feedback into discrete `SignalUnit`s (`S-01`..`S-N`) via strict JSON schema (`temperature: 0.0`):
-     ```ts
-     type SignalUnit = {
-       id: string; // "S-01" .. "S-N"
-       verbatimQuote: string; // Exact substring from scrubbedBuffer
-       sourceOffset: [number, number]; // Computed DETERMINISTICALLY by verifier.ts, NEVER by LLM
-       authorId: string | null;
-       segment: "enterprise" | "default";
-       sourceLabel: string; // e.g. "GitHub Issue #412", "Intercom", "Discord", "Churn Email"
-       type: "churn_risk" | "blocker" | "workflow_friction" | "feature_request";
-       sentiment: "frustrated" | "blocked" | "churn_risk" | "neutral";
-       capabilityRelation: "bug_in_existing_flow" | "missing_capability" | "user_misunderstanding";
-       mappedModules: string[];
-       verified: boolean;
-       excluded?: boolean;
-       userOverrides?: Partial<Pick<SignalUnit, "type" | "segment" | "capabilityRelation" | "mappedModules" | "excluded">>;
-     };
-     ```
-   - `verifier.ts` matches `verbatimQuote` against `scrubbedBuffer` using whitespace and smart-quote normalization and computes `sourceOffset: [start, end]`.
-   - **Repair Loop:** If quotes fail exact match, run ONE fast micro-repair LLM call for only the failed IDs. If still unverified after 1 retry, quarantine (`verified: false`, excluded from scoring).
+   - Redact obvious credentials (`sk-...`, `ghp_...`, `ghu_...`, `Bearer ...`, JWTs) before persistence or LLM transmission.
+   - Support raw text paste AND CSV upload (`POST /api/projects/[id]/feedback` — store-only, no LLM needed), plus webhook/source sync items, all stored in `workspaces/{id}/inbox/{itemId}` with `status: "pending" | "processed" | "quarantined" | "dropped"`.
+   - **Per-Item Incremental Processing (replaces the legacy rolling 150 KB corpus):** Single submissions exceeding `STAGE_1_LIMITS.MAX_RAW_INPUT_BYTES` (150 KB) still fail pre-flight with HTTP 413. External items deduplicate by `sha256(provider:externalId)`; manual pastes/CSV rows deduplicate by content hash (`sha256(provider:redactedText)`). Pending items are processed incrementally in bounded batches (`INGEST_BATCH_LIMITS`: 20 items / 32 KB per LLM call) either on schedule (`BACKGROUND_PROCESS_INTERVAL_MIN = 15`) or on demand (`POST /api/signals/run`). Items older than `FEEDBACK_RETENTION_DAYS` (`90` days) are pruned during processing and rebuild (their signals are removed from issues and scores recompute).
+2. **Per-Item Exact-Span Verbatim Verification (`src/lib/engine/verifier.ts`):**
+   - Fast LLM extracts discrete `SignalUnit`s via strict JSON schema (`temperature: 0.0`). Each `SignalUnit` carries `feedbackItemId` and `sourceOffset: [start, end]` computed deterministically against **that item's** `scrubbedText` (never by the LLM).
+   - **Stable Signal IDs:** Monotonic `nextSignalSeq` on `workspaces/{id}` allocated in a transaction assigns permanent project-unique IDs (`S-01`, `S-02`, ...), persisted individually at `workspaces/{id}/signals/{signalId}`.
+   - **Repair Loop:** Quotes failing exact/normalized match against their item's `scrubbedText` get ONE micro-repair LLM call; still-unverified quotes are quarantined (`verified: false`, excluded from scoring).
 3. **Author & Account Deduplication (`deduper.ts`):**
-   - Aggregate by unique `authorId` when structured metadata exists so one loud user posting 5 times counts as 1 affected account.
-   - When raw pasted text lacks author metadata, deduplicate near-identical text via token-Jaccard similarity AND set `authorDedupVerified: false` so the UI displays: `"Unverified unique authors — deduped by text similarity"`.
+   - New signals are deduplicated against existing project signals (existing remain canonical) by unique `authorId` or token-Jaccard similarity (`>= 0.82`) for authorless signals.
 4. **Low-Friction Human Override Loops:**
-   - Every LLM-assigned tag (`type`, `segment`, `capabilityRelation`, `mappedModules`, `excluded`) and cluster membership (**merge clusters** AND **split a signal out into a new/other cluster**) is editable in the UI.
-   - Editing `mappedModules` immediately recomputes Provisional Effort ($E_0$) and Priority Score on the client. All overrides debounce-persist via `PATCH /api/workspaces/[id]/overrides`.
+   - Signal tags (`type`, `segment`, `capabilityRelation`, `mappedModules`, `excluded`) and cluster mutations (**merge**, **split**, **update_modules**) persist via `PATCH /api/workspaces/[id]/overrides` directly onto `signals/` and `issues/`, recording manual `mustLinkGroups` / `cannotLinkPairs` in `ingestState/constraints` and `manualModules` / `manualTitle` flags.
 
-### Stage 2: Clustering, Mapping, Contradiction Detection & Traceability
-- Groups verified `SignalUnit`s into `OpportunityCluster`s linked to candidate `mappedModules` from Stage 0, tagged with dominant `capabilityRelation` (`bug_in_existing_flow` | `missing_capability` | `user_misunderstanding`).
-- **Multi-Repo Projects:** Stages 1–2 run once ≥1 project repo is indexed, building project-level module/capability context (12k-token budget) and Stage 2 manifest samples (200 paths) split fairly across all indexed repos. Each module is labeled with its `owner/repo`, and `mappedModules` are stored as qualified `owner/repo:path` for multi-repo projects (single-repo projects remain unqualified for backward compatibility).
-- **Explicit Contradiction Detection:** Isolates opposing signal groups within a cluster (`sideALabel`, `sideASignalIds`, `sideBLabel`, `sideBSignalIds`).
-- **Bidirectional Citation Traceability:** Clickable `[S-04]` chips everywhere; hovering shows a verbatim quote popover; clicking opens the Evidence Drawer, highlights the exact `sourceOffset` span, and scrolls directly to it.
+### Stage 2: Stable Issues, Incremental Assignment, Contradictions & Rebuild
+- **Initial Clustering & Incremental Assignment:** Issues live at `workspaces/{id}/issues/{clusterId}` with permanent monotonic IDs (`CL-01`, `CL-02`, ...). When no issues exist yet, Stage 2 clusters verified signals from scratch (`stage_2_cluster`). On subsequent batches, one LLM call (`stage_2_assign`) receives existing issue summaries/modules plus the new verified signals, assigning each signal to an existing issue or proposing new issues (never merging/splitting existing issues or overwriting `manualModules`). Contradiction detection updates only for touched issues. Scores and ranks recompute deterministically (`scorer.ts`).
+- **Full Rebuild (`POST /api/projects/[id]/rebuild` — SSE):** Re-clusters all verified, non-duplicate, non-excluded signals without re-running Stage 1. Enforces `mustLinkGroups` and `cannotLinkPairs` from manual merges/splits, preserves issue IDs via deterministic 1-to-1 greedy Jaccard overlap matching (sorted by Jaccard desc → intersection size desc → `oldId` asc → `newIndex` asc, threshold `0.4`), preserves `manualModules`/`manualTitle`, and deletes cached `solutionSets` whose `clusterFingerprint` changed.
+- **Multi-Repo Projects:** Stages 1–2 run once ≥1 project repo is indexed, building project-level module/capability context (12k-token budget) and Stage 2 manifest samples (200 paths) split fairly across all indexed repos. `mappedModules` are stored as qualified `owner/repo:path` for multi-repo projects (single-repo projects remain unqualified).
+- **Concurrency & Legacy Migration:** Background and manual runs share a transactional lease at `workspaces/{id}/ingestState/lease` (second caller gets `409 PROCESSING_IN_PROGRESS` for manual/rebuild or skips for background). Legacy workspaces with only `runs/{latestRunId}` are lazily and idempotently migrated into `signals/` and `issues/` on first hydrate, override, or processing.
 
 ### Stage 3: Deterministic Prioritization Engine (`src/lib/engine/scorer.ts` — Pure Client + Server)
 Exact formula (NEVER hallucinated by an LLM):
@@ -276,7 +257,9 @@ $$\text{Priority Score} = \frac{\sum_{i=1}^{N} \left(w_{\text{type}, i}^{(L)} \c
 ## 8. BYOK LLM Layer & Privacy Rules
 - Unified `src/lib/llm/structuredClient.ts` using Vercel AI SDK (`ai`, `@ai-sdk/anthropic`, `@ai-sdk/google`, `@ai-sdk/openai`).
 - **Strictly Forbidden:** NEVER ask for, collect, store, or proxy `claude.ai` consumer OAuth session tokens (`CLAUDE_CODE_OAUTH_TOKEN`). Note in the BYOK modal that Claude Max/Team subscribers can use their included Anthropic Console API key credits, while Stage 5 hands off to their local `claude` CLI.
-- **Stateless Key Transport:** Stored ONLY in browser `sessionStorage`; sent per request via `X-LLM-Api-Key`, `X-LLM-Provider`, optional `X-LLM-Model-Fast`, `X-LLM-Model-Deep`. Stripped from all logs and error traces.
+- **Stateless Key Transport:** Stored by default ONLY in browser `sessionStorage`; sent per request via `X-LLM-Api-Key`, `X-LLM-Provider`, optional `X-LLM-Model-Fast`, `X-LLM-Model-Deep`. Stripped from all logs and error traces. Interactive requests use only these headers.
+- **Opt-in Saved Key (background ingestion only):** Signed-in GitHub users may save one key (`anthropic` | `google` | `openai`) via `PUT /api/account/llm-key`. Stored as AES-256-GCM ciphertext (key = HKDF-SHA256(`SESSION_ENCRYPTION_KEY`, info `signalspec/byok-at-rest/v1`), random 12-byte IV, AAD = user + provider) in `users/{githubUserId}/llmCredentials/default`; never logged or returned (only `keyLast4` + metadata), consumer OAuth tokens rejected, deletable anytime.
+- **Background Model Resolution:** `resolveBackgroundLLMContext(githubUserId)` (`src/lib/llm/backgroundContext.ts`): saved key → server Vertex AI if the account holds a valid mock entitlement → `null` (project stays pending). Provider 401/403 sets `lastError`; successful runs set `lastUsedAt`.
 - **Default Tiered Models:** Anthropic (`claude-haiku-4-5` / `claude-sonnet-4-5`), Gemini (`gemini-2.5-flash` / `gemini-2.5-pro`), OpenAI (`gpt-4.1-mini` / `gpt-4.1`).
 - **Optional Passcode Fallback:** If `X-Demo-Passcode === process.env.DEMO_PASSCODE`, fall back to `DEMO_FALLBACK_GEMINI_KEY` with Firestore rate limits (max 3 new live runs/IP/hour, max 25 global fallback runs/day).
 
@@ -297,12 +280,22 @@ Keep every document well under Firestore's 1 MiB limit:
 - `users/{githubUserId}/repoSnapshots/{repoKey_sha_indexerVersion}`: Same shape, strictly scoped to `session.githubUserId`.
 - `workspaces/{workspaceId}` *(projects are stored directly as workspace documents, reusing all subcollections unchanged)*: `{ id, ownerType: "github" | "anon" | "demo", ownerId, name, repos: ProjectRepoRef[], repoSource: "public" | "oauth" | "local", repoFullName, repoSnapshotPath, activeLens, latestRunId?, expiresAt, createdAt, updatedAt }`.
   - Each `ProjectRepoRef` is `{ repoFullName, repoSource, repoSnapshotPath: string | null, defaultBranch?, addedAt }`, capped at `PROJECT_LIMITS.MAX_REPOS_PER_PROJECT` (`5`), deduplicated case-insensitively. `repoSource`, `repoFullName`, and `repoSnapshotPath` mirror `repos[0]` (the primary repo) for backward compatibility; `demo-dub` stays a single-repo read-only demo project. Legacy docs missing `name`/`repos` are normalized on read.
-  - **Multi-repo file identity:** Canonical qualified path format is `owner/repo:path/to/file` (e.g. `acme/api:src/routes/billing.ts`). Unqualified paths (`path/to/file`) refer to the project's primary repo (`src/lib/engine/repoPaths.ts`).
+  - **Multi-repo file identity:** Canonical qualified path format is `owner/repo:path/to/file` (e.g. `acme/api:src/routes/billing.ts`). Unqualified paths (`path/to/file`) refer to the project's primary repo when parsing legacy stored data (`src/lib/engine/repoPaths.ts`); newly extracted Stage 1–2 `mappedModules` that are unqualified and match no repo default to the first indexed repo.
   - **Project listing query:** `.where("ownerType", "==", "github").where("ownerId", "==", githubUserId)` (equality filters only, no composite index required; sorted in memory by `updatedAt` desc).
-- `workspaces/{workspaceId}/runs/{runId}`: `{ id, scrubbedInputHash, extractorVersion, rawInputTruncated (cap 150 KB), scrubbedBuffer (cap 150 KB), offsetMap, authorDedupVerified, signalUnits, clusters, createdAt }`. *(Reject raw pastes >150 KB with a clear 413 message so documents never approach 1 MiB.)*
+- `workspaces/{workspaceId}/inbox/{itemId}`: Evolved feedback item store holding external (sources/webhook) and manual/CSV items (`provider`, `externalId`, `text` redacted, `scrubbedText`, `offsetMap?`, `authorId`, `segment`, `sourceLabel`, `receivedAt`, `status: "pending" | "processed" | "quarantined" | "dropped"`, `processedAt`, `dedupeKey`, `consumedByRunId`). Pruned after `FEEDBACK_RETENTION_DAYS` (`90` days).
+- `workspaces/{workspaceId}/signals/{signalId}`: Individual `SignalUnit` docs with stable monotonic IDs (`S-01`, `S-02`, ...), `feedbackItemId`, per-item `sourceOffset`, verification/dedup flags, and `userOverrides`.
+- `workspaces/{workspaceId}/issues/{clusterId}`: Individual `OpportunityCluster` docs with stable monotonic IDs (`CL-01`, `CL-02`, ...), `manualModules`, `manualTitle`, `mergedFromClusterIds`, and `contradiction`.
+- `workspaces/{workspaceId}/ingestState/lease`: Shared transactional concurrency lock + daily background run cap (`IngestLeaseDoc`: `{ holder, expiresAt, day, runsToday }`).
+- `workspaces/{workspaceId}/ingestState/constraints`: Persistent manual merge/split constraints (`{ mustLinkGroups, cannotLinkPairs, updatedAt }`).
+- `workspaces/{workspaceId}/ingestChangelog/{entryId}`: Compact per-batch/rebuild delta log (capped at 50 newest entries) storing `newSignals`, `newIssueIds`, `grownByIssueId`, `ranksBefore`, `ranksAfter` for since-last-visit summaries.
+- `users/{githubUserId}/projectVisits/{projectId}`: Per-user per-project visit watermark (`{ projectId, lastVisitAt, lastOpenedAt, ranksAtLastVisit?, updatedAt }`) used with the 30-min grace window (`SINCE_LAST_VISIT_GRACE_MIN`).
+- `workspaces/{workspaceId}/runs/{runId}`: Legacy Stage 1–2 run snapshots (retained for lazy idempotent migration on older workspaces; `getHydratedWorkspace` now assembles `latestRun` from `signals/` and `issues/`).
 - `workspaces/{workspaceId}/solutionSets/{clusterFingerprint}`: `{ clusterId, repoSnapshotPath, options, decisionGates, baseSpecDraft, createdAt }`.
 - `workspaces/{workspaceId}/compiledSpecs/{clusterId}`: `{ selectedOptionTier, activeGateChoices, readinessScore, markdownSnapshot, updatedAt }`.
 - `rateLimits/{bucketKey}`: `{ count, windowStart }` (for fallback Gemini key protection).
+- `users/{githubUserId}/llmCredentials/default`: `{ provider, ciphertext, keyLast4, modelFast?, modelDeep?, createdAt, updatedAt, lastUsedAt?, lastError? }` (opt-in saved key; ciphertext only, see §8).
+- `users/{githubUserId}/entitlements/vertex`: `{ entitlementId, plan: "vertex_mock", issuedAt, expiresAt }` (no card data).
+- `workspaces/{workspaceId}/ingestState/lease`: `{ holder, expiresAt, day, runsToday }` (background tick overlap lock + per-project daily run cap).
 
 ## 11. Complete API Surface & SSE Event Contract
 - **Health & Auth:**
@@ -311,7 +304,7 @@ Keep every document well under Firestore's 1 MiB limit:
   - `GET /api/repos/private-list`
   - `GET /api/repos/suggestions?projectId=…&name=…&limit=…` *(401 unauthenticated; paginates `GET /user/repos` with 401 refresh; deterministically ranks via `src/lib/engine/repoSuggester.ts` against project name & existing project repos, excluding already-attached repos; returns `{ suggestions: [{ repo, score, reason }], totalCandidates }`)*
 - **Billing (mock Vertex AI entitlement, test mode — no real processor):**
-  - `GET /api/billing/entitlement` $\to$ `{ vertexEntitled, expiresAt? }` | `POST /api/billing/mock-checkout` (`{ cardNumber, expiry, cvc }`; 400 `INVALID_PAYMENT_DETAILS`, 402 `CARD_DECLINED`, 200 sets the encrypted entitlement cookie)
+  - `GET /api/billing/entitlement` $\to$ `{ vertexEntitled, expiresAt?, accountVertexEntitled?, accountExpiresAt? }` (account fields only when signed in; a valid account entitlement re-issues the cookie) | `POST /api/billing/mock-checkout` (`{ cardNumber, expiry, cvc }`; 400 `INVALID_PAYMENT_DETAILS`, 402 `CARD_DECLINED`, 200 sets the encrypted entitlement cookie and, when signed in, persists `users/{id}/entitlements/vertex`)
   - LLM routes return `402 VERTEX_PAYMENT_REQUIRED` for `X-LLM-Provider: vertex` without a valid entitlement. See `docs/VERTEX_PAYMENT_PLAN.md`.
 - **Projects CRUD (GitHub-authenticated only; 401 unauthenticated, 403/404 for foreign/demo/anon docs):**
   - `GET /api/projects` $\to$ `{ projects }` | `POST /api/projects` (`{ name, repos?, activeLens? }`) $\to$ `201 { project }`
@@ -322,9 +315,13 @@ Keep every document well under Firestore's 1 MiB limit:
   - `POST /api/workspaces` (creates workspace + sets `anonSessionId` cookie if unauthenticated)
   - `GET /api/workspaces/[id]` (verifies `ownerId` matches GitHub user or `anonSessionId`, or allows read-only access for Path A demo; rejects expired workspaces; returns `HydratedWorkspacePayload` including `workspace.name`, `workspace.repos`, primary `repoGraph`, and `repoGraphsByRepo: Record<string, RepoGraph>`)
   - `PATCH /api/workspaces/[id]/overrides` (persists signal overrides, cluster merges/splits, active lens, and active Decision Gate choices)
+- **Incremental Feedback & Visits:**
+  - `POST /api/projects/[id]/feedback` (`{ rawText?, rows?, sourceLabel? }`; store-only, no LLM, 150 KB cap → 413, demo → 403) $\to$ `{ added, duplicates, pendingCount }`
+  - `POST /api/projects/[id]/visit` (`{ dismiss? }`; advances `lastVisitAt` after 30-min grace or immediately on `dismiss: true`, demo → 403) $\to$ `{ lastVisitAt, advanced, sinceLastVisit }`
+  - `POST /api/projects/[id]/rebuild` (SSE; full Stage 2 re-cluster preserving manual merges/splits and overlapping issue IDs; 409 `PROCESSING_IN_PROGRESS` on contention; demo → 403)
 - **Streaming Pipelines (SSE):**
   - `POST /api/repos/index` (Stage 0; multi-repo contract accepts `projectId` / `workspaceId` + `repoFullName` to index one repo of a project)
-  - `POST /api/signals/run` (Stages 1–2; takes project `workspaceId` and operates across all indexed project repos)
+  - `POST /api/signals/run` ("Process now"; optionally stores `rawText`/`rows` first, then runs incremental `processPendingFeedback` across all indexed project repos using session `X-LLM-*` headers → saved account key / Vertex; 409 `PROCESSING_IN_PROGRESS` on contention)
   - `POST /api/clusters/[id]/solve` (Stages 4–5; takes project `workspaceId` and operates across all indexed project repos)
   - **SSE Framing:** `Content-Type: text/event-stream`, `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, `: keep-alive\n\n` every 15s.
   - **Typed SSE Event Union:**
@@ -335,6 +332,8 @@ Keep every document well under Firestore's 1 MiB limit:
       | { event: "error"; data: { code: string; message: string; retryable: boolean } }
       | { event: "complete"; data: { workspaceId: string; summary: Record<string, unknown> } };
     ```
+- **Account Model Key (GitHub-authenticated; 401 otherwise):** `GET /api/account/llm-key` $\to$ `{ credential: metadata | null }` | `PUT /api/account/llm-key` (`{ provider, apiKey, models?: { fast?, deep? } }`; 400 `FORBIDDEN_CONSUMER_OAUTH_TOKEN` / `INVALID_API_KEY` / `INVALID_PROVIDER` / `INVALID_MODEL`) $\to$ `{ credential }` | `DELETE /api/account/llm-key` $\to$ `{ credential: null }`. Never returns the key or ciphertext.
+- **Background Ingestion Tick:** `POST /api/internal/ingest-tick` — Cloud Scheduler (`*/15 * * * *`) with a Google-signed OIDC ID token (audience `INGEST_TICK_AUDIENCE`, verified email `INGEST_TICK_SA_EMAIL`; 401 missing/invalid/wrong audience, 403 wrong email, 503 unconfigured). Per tick: scans up to 200 eligible oldest-pending candidates until ≤ 20 projects are attempted or the 240 s budget runs out, ≤ 50 items and 60 s per project (propagating an `AbortSignal` into in-flight LLM calls at the deadline), ≤ 24 runs/project/day, Firestore lease per project; projects without an indexed repo or background model are skipped before leasing (no daily-cap burn) with a 1 h `background.nextEligibleAt` / `skipReason` backoff (auto-cleared for `repo_not_indexed` once a snapshot is attached). Calls `src/lib/ingest` (`listWorkspacesWithPendingFeedback`, `processPendingFeedback`) and returns `{ startedAt, durationMs, counts, results }`.
 - **Local Bridge (Dev Only):** `POST /api/local-bridge/launch` (4 security guardrails).
 
 ## 12. Environment Variables (`.env.example` vs. GCP Secret Manager)
@@ -344,7 +343,7 @@ Keep active GCP Secret Manager secrets to **$\le 6$** ($0/mo free tier):
 | `GITHUB_CLIENT_ID` | Secret Manager (#1) | GitHub App OAuth Client ID |
 | `GITHUB_CLIENT_SECRET` | Secret Manager (#2) | GitHub App OAuth Client Secret |
 | `GITHUB_PUBLIC_PAT` | Secret Manager (#3) | Read-only PAT for public repo Path B (5,000 req/hr) |
-| `SESSION_ENCRYPTION_KEY` | Secret Manager (#4) | 32-byte hex key for AES-256-GCM cookies |
+| `SESSION_ENCRYPTION_KEY` | Secret Manager (#4) | 32-byte hex key for AES-256-GCM cookies; HKDF root for opt-in saved BYOK keys (rotation invalidates saved keys) |
 | `DEMO_FALLBACK_GEMINI_KEY` | Secret Manager (#5, opt.) | Optional passcode-gated Gemini key for keyless reviewers |
 | `DEMO_PASSCODE` | Secret Manager (#6, opt.) | Passcode unlocking fallback key |
 | `NEXT_PUBLIC_APP_URL` | Cloud Run plain env var | Base URL (`https://signalspec-xxx.run.app` or `http://localhost:3000`) |
@@ -352,6 +351,8 @@ Keep active GCP Secret Manager secrets to **$\le 6$** ($0/mo free tier):
 | `GOOGLE_CLOUD_PROJECT` | Cloud Run plain env var | GCP Project ID (Firestore uses ADC automatically on Cloud Run) |
 | `GOOGLE_VERTEX_PROJECT` | Cloud Run plain env var | Vertex AI project (defaults to `GOOGLE_CLOUD_PROJECT`); auth via ADC |
 | `GOOGLE_VERTEX_LOCATION` | Cloud Run plain env var | Vertex AI region (default `us-central1`) |
+| `INGEST_TICK_AUDIENCE` | Cloud Run plain env var (Terraform) | Expected OIDC audience: `${NEXT_PUBLIC_APP_URL}/api/internal/ingest-tick` |
+| `INGEST_TICK_SA_EMAIL` | Cloud Run plain env var (Terraform) | Expected Cloud Scheduler SA email (`signalspec-scheduler@…`) |
 | `ENABLE_LOCAL_AGENT_BRIDGE` | Local `.env.local` ONLY | Must be `false`/unset in production |
 | `TARGET_REPO_DIR` | Local `.env.local` ONLY | Allowlisted local repo path for dev bridge |
 

@@ -31,7 +31,6 @@ export interface UseFeedbackInboxResult {
   refreshInbox: () => Promise<void>;
   syncChannels: (sourceIds: string[]) => Promise<void>;
   simulateWebhook: (payload: WebhookIngestRequest) => Promise<void>;
-  markConsumed: (itemIds: string[], runId: string) => Promise<void>;
   clearInbox: () => Promise<void>;
 }
 
@@ -200,32 +199,6 @@ export function useFeedbackInbox(
     [workspaceId, readOnly, webhookToken, refreshInbox],
   );
 
-  const markConsumed = useCallback(
-    async (itemIds: string[], runId: string) => {
-      if (readOnly || !workspaceId || itemIds.length === 0) return;
-      try {
-        const res = await fetch(
-          `/api/workspaces/${encodeURIComponent(workspaceId)}/inbox`,
-          {
-            method: 'PATCH',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ itemIds, runId }),
-          },
-        );
-        if (!res.ok) return;
-        const idSet = new Set(itemIds);
-        setItems((prev) =>
-          prev.map((item) =>
-            idSet.has(item.id) ? { ...item, consumedByRunId: runId } : item,
-          ),
-        );
-      } catch {
-        // Non-fatal: next refresh reconciles inbox state
-      }
-    },
-    [workspaceId, readOnly],
-  );
-
   const clearInbox = useCallback(async () => {
     if (readOnly || !workspaceId) return;
     setError(null);
@@ -261,7 +234,6 @@ export function useFeedbackInbox(
     refreshInbox,
     syncChannels,
     simulateWebhook,
-    markConsumed,
     clearInbox,
   };
 }

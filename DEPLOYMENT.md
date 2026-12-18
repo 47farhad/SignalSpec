@@ -132,8 +132,8 @@ What `deploy.sh` performs idempotently:
 3. Verifies or creates the Firestore `(default)` Native database.
 4. Verifies required Secret Manager secrets (`<= 6` total) and grants the Cloud Run runtime service account `roles/secretmanager.secretAccessor` and `roles/datastore.user`.
 5. Builds and pushes the `node:22-alpine` standalone image via Cloud Build (or local Docker with `USE_LOCAL_DOCKER=true`).
-6. Deploys to Cloud Run with locked flags: `--cpu=1 --memory=1Gi --min-instances=0 --max-instances=3 --concurrency=50 --timeout=300 --no-use-http2 --cpu-throttling --allow-unauthenticated` (Cloud Run terminates external HTTP/2 over TLS automatically while speaking HTTP/1.1 to Next.js `server.js`) and `ENABLE_LOCAL_AGENT_BRIDGE=false`.
-7. Resolves the assigned `https://*.run.app` URL, updates `NEXT_PUBLIC_APP_URL` if unset on initial deploy, and verifies `GET /api/healthz`.
+6. Deploys to Cloud Run with locked flags: `--cpu=1 --memory=1Gi --min-instances=0 --max-instances=3 --concurrency=50 --timeout=300 --no-use-http2 --cpu-throttling --allow-unauthenticated` (Cloud Run terminates external HTTP/2 over TLS automatically while speaking HTTP/1.1 to Next.js `server.js`) and `ENABLE_LOCAL_AGENT_BRIDGE=false`, plus `INGEST_TICK_AUDIENCE` and `INGEST_TICK_SA_EMAIL` so Cloud Scheduler's background ingestion tick stays configured.
+7. Resolves the assigned `https://*.run.app` URL, updates `NEXT_PUBLIC_APP_URL` and `INGEST_TICK_AUDIENCE` if unset on initial deploy, and verifies `GET /api/healthz`.
 
 > **First-Deploy OAuth Callback Sync:** After the first deploy prints your `https://<service>.run.app` URL, add `https://<service>.run.app/api/auth/github/callback` as the Callback URL in your GitHub App settings. On subsequent redeploys, pass `NEXT_PUBLIC_APP_URL="https://<service>.run.app" ./deploy.sh` so the build-time URL matches immediately.
 

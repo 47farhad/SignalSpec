@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { saveAccountVertexEntitlement } from "@/lib/db/llmCredentials";
 import { verifyMockCard } from "@/lib/payments/mockCheckout";
 import {
   createVertexEntitlementPayload,
+  readGitHubSession,
   writeVertexEntitlementCookie,
 } from "@/lib/security/crypto";
 import type { VertexEntitlementStatus } from "@/types/signalspec";
@@ -12,7 +14,8 @@ const NO_STORE = { "Cache-Control": "no-store" } as const;
 
 /**
  * Test-mode checkout. Card fields are verified in memory and discarded: they are
- * never persisted, logged, or echoed. Success only sets the encrypted entitlement cookie.
+ * never persisted, logged, or echoed. Success sets the encrypted entitlement cookie and, for a
+ * signed-in GitHub user, stores the entitlement (id + timestamps only) against the account.
  */
 export async function POST(req: NextRequest): Promise<Response> {
   let body: unknown;
@@ -38,6 +41,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
 
   const entitlement = createVertexEntitlementPayload();
+  const session = readGitHubSession(req);
+  if (session) {
+    await saveAccountVertexEntitlement(session.githubUserId, entitlement);
+  }
   const status: VertexEntitlementStatus = {
     vertexEntitled: true,
     expiresAt: entitlement.expiresAt,

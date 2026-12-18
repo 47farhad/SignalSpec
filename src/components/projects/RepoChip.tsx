@@ -1,4 +1,5 @@
 import { LoaderCircle } from 'lucide-react';
+import type { ImpactedFile } from '@/types/signalspec';
 import { parseRepoPath } from '@/lib/engine';
 import { cn } from '@/components/ui';
 import type { RepoIndexStatus } from '@/hooks/useProjects';
@@ -7,6 +8,33 @@ import type { RepoIndexStatus } from '@/hooks/useProjects';
 export function splitRepoPath(rawPath: string, primaryRepo: string, repoFullName?: string) {
   const parsed = parseRepoPath(rawPath, primaryRepo);
   return { repoFullName: repoFullName ?? parsed.repoFullName ?? primaryRepo, path: parsed.path };
+}
+
+/** GitHub repo names are case-insensitive: compare, group and look up repos through this key. */
+export const repoKey = (repoFullName: string) => repoFullName.toLowerCase();
+
+/** Case-insensitive lookup in a record keyed by `owner/repo`. */
+export function findByRepo<T>(byRepo: Record<string, T>, repoFullName: string): T | undefined {
+  const key = repoKey(repoFullName);
+  return Object.entries(byRepo).find(([repo]) => repoKey(repo) === key)?.[1];
+}
+
+/** Repo-case-insensitive identity of a module path (the repo-relative path stays case-sensitive). */
+export function modulePathKey(rawPath: string, primaryRepo: string) {
+  const { repoFullName, path } = splitRepoPath(rawPath, primaryRepo);
+  return `${repoKey(repoFullName)}:${path}`;
+}
+
+/** Impacted files grouped by repo, in first-seen order and spelling; the primary repo resolves unqualified paths. */
+export function groupFilesByRepo(files: ImpactedFile[], primaryRepo: string): Array<[string, ImpactedFile[]]> {
+  const groups = new Map<string, [string, ImpactedFile[]]>();
+  for (const file of files) {
+    const repo = splitRepoPath(file.path, primaryRepo, file.repoFullName).repoFullName;
+    const group = groups.get(repoKey(repo)) ?? [repo, []];
+    group[1].push(file);
+    groups.set(repoKey(repo), group);
+  }
+  return [...groups.values()];
 }
 
 export interface RepoChipProps {

@@ -323,7 +323,15 @@ function classifyProviderError(err: unknown): {
   const msg = (anyErr?.message ?? "").toLowerCase();
   const name = (anyErr?.name ?? "").toLowerCase();
 
-  if (status === 401 || status === 403 || msg.includes("invalid api key") || msg.includes("unauthorized")) {
+  if (name === "aborterror" || name === "timeouterror" || msg.includes("aborted")) {
+    return { status: 504, code: "LLM_ABORTED", retryable: false };
+  }
+  if (
+    status === 401 ||
+    status === 403 ||
+    ((status === undefined || status === 400) &&
+      (msg.includes("invalid api key") || msg.includes("unauthorized")))
+  ) {
     return { status: 401, code: "LLM_AUTH_ERROR", retryable: false };
   }
   if (status === 429 || msg.includes("rate limit") || msg.includes("too many requests") || msg.includes("quota")) {
@@ -357,6 +365,7 @@ export interface GenerateStructuredObjectParams<T> {
   temperature?: number;
   maxRetries?: number;
   stage?: string;
+  abortSignal?: AbortSignal;
   runner?: StructuredGeneratorFn;
 }
 
@@ -391,6 +400,13 @@ export async function generateStructuredObject<T>(
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (params.abortSignal?.aborted) {
+      throw new LLMExecutionError("LLM request aborted.", {
+        status: 504,
+        code: "LLM_ABORTED",
+        retryable: false,
+      });
+    }
     try {
       if (activeRunner) {
         const result = await activeRunner<T>({
@@ -402,6 +418,7 @@ export async function generateStructuredObject<T>(
           temperature,
           maxRetries,
           stage: params.stage,
+          abortSignal: params.abortSignal,
         });
         return params.schema.parse(result);
       }
@@ -415,11 +432,21 @@ export async function generateStructuredObject<T>(
         temperature,
         // Handle retries explicitly so we redact and classify uniformly.
         maxRetries: 0,
+        ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
       });
 
       return object;
     } catch (err) {
       lastError = err;
+      if (params.abortSignal?.aborted) {
+        const rawMsg =
+          err instanceof Error ? err.message : String(err ?? "LLM request aborted.");
+        throw new LLMExecutionError(scrubErrorMessage(rawMsg, params.ctx), {
+          status: 504,
+          code: "LLM_ABORTED",
+          retryable: false,
+        });
+      }
       const classification = classifyProviderError(err);
 
       if (!classification.retryable || attempt >= maxRetries) {

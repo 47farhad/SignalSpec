@@ -7,6 +7,7 @@ import type {
   LocalBridgeLaunchResponse,
   ImpactedFile,
   OpportunityCluster,
+  RepoGraph,
   SignalRunDoc,
   SignalUnit,
 } from '@/types/signalspec';
@@ -244,6 +245,31 @@ describe('EvidenceDrawer', () => {
     expect(document.querySelector('[data-signal-card="S-02"]')).toBeInTheDocument();
   });
 
+  it('resolves modules to their own repo across all graphs, with a repo chip each', () => {
+    const graph = (repoFullName: string, canonicalManifest: string[]) => ({ repoFullName, canonicalManifest }) as RepoGraph;
+    const onUpdateSignalOverride = vi.fn();
+    const signals = [makeSignal({ userOverrides: { mappedModules: ['Acme/API:src/jobs/invite.ts', 'src/invites.ts'] } }), SIGNALS[1]];
+    render(
+      <EvidenceDrawer
+        {...drawerProps({ signals, onUpdateSignalOverride })}
+        primaryRepoFullName="acme/app"
+        repoGraphs={{ 'acme/app': graph('acme/app', ['src/invites.ts']), 'acme/api': graph('acme/api', ['src/jobs/invite.ts']) }}
+      />,
+    );
+    const card = within(document.querySelector('[data-signal-card="S-01"]') as HTMLElement);
+
+    expect(card.getByTitle('Acme/API:src/jobs/invite.ts')).toHaveTextContent('APIsrc/jobs/invite.ts');
+    expect(card.getByTitle('src/invites.ts')).toHaveTextContent('appsrc/invites.ts');
+    expect(document.querySelector('datalist')?.querySelectorAll('option')).toHaveLength(2);
+    expect(document.querySelector('datalist option[value="acme/api:src/jobs/invite.ts"]')).toBeInTheDocument();
+
+    // Re-adding an existing module under a different repo casing is a no-op.
+    const input = card.getByLabelText('Add module to S-01');
+    fireEvent.change(input, { target: { value: 'acme/api:src/jobs/invite.ts' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onUpdateSignalOverride).not.toHaveBeenCalled();
+  });
+
   it('emits inline overrides for type, segment, excluded and modules, and resets', () => {
     const onUpdateSignalOverride = vi.fn();
     const signals = [makeSignal({ userOverrides: { type: 'churn_risk' } }), SIGNALS[1]];
@@ -409,6 +435,23 @@ describe('DualHandoffPanel', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Copy CLI Command for acme/api' }));
       await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Only change files in acme/api.')));
+    });
+
+    it('groups repos case-insensitively, keeping the first spelling', () => {
+      stubFetch({ authenticated: false, localBridgeEnabled: false });
+      renderPanel(
+        makeSpec({ sections: { ...makeSpec().sections, impactedFiles: [file('src/jobs/invite.ts', 'acme/api'), file('src/mail.ts', 'Acme/API'), file('src/invites.ts', 'ACME/APP')] } }),
+      );
+      expect(screen.getAllByTestId('cli-command').map((w) => w.dataset.repo)).toEqual(['acme/api', 'ACME/APP']);
+      expect(screen.getByText('acme/api · 2 files')).toBeInTheDocument();
+    });
+
+    it('treats a differently cased primary repo as a single-repo issue', () => {
+      stubFetch({ authenticated: false, localBridgeEnabled: false });
+      renderPanel(makeSpec({ sections: { ...makeSpec().sections, impactedFiles: [file('src/invites.ts', 'ACME/APP')] } }));
+      expect(screen.getByTestId('cli-command').dataset.repo).toBeUndefined();
+      fireEvent.click(screen.getByRole('radio', { name: '2. Hand Off to Engineer' }));
+      expect(screen.getByRole('link', { name: 'Open Pre-Filled GitHub Issue' })).toHaveAttribute('href', 'https://github.com/acme/app/issues/new?title=Invite');
     });
 
     it('limits the local bridge to single-repo issues', async () => {

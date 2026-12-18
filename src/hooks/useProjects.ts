@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext } from 'react';
-import type { AuthMeResponse, ProjectDoc, ProjectRepoRef } from '@/types/signalspec';
+import type { AuthMeResponse, ProjectListItem, ProjectRepoRef } from '@/types/signalspec';
 import type { UseSSEStreamResult } from './useSSEStream';
 
 /** Per-repo index state. `indexed` / `not_indexed` derive from `repoSnapshotPath`; the rest from the client SSE queue. */
@@ -14,14 +14,14 @@ export interface RepoIndexRun {
 
 export type ProjectsAuth = { status: 'loading' } | { status: 'ready'; me: AuthMeResponse } | { status: 'unavailable' };
 
-export type ProjectsList = { status: 'loading' | 'error'; items: ProjectDoc[]; error?: string } | { status: 'ready'; items: ProjectDoc[] };
+export type ProjectsList = { status: 'loading' | 'error'; items: ProjectListItem[]; error?: string } | { status: 'ready'; items: ProjectListItem[] };
 
 export interface ProjectsContextValue {
   auth: ProjectsAuth;
   projects: ProjectsList;
   reloadProjects: () => Promise<void>;
   /** Insert or replace a project locally (create / rename / add or remove repo) without a refetch. */
-  upsertProject: (project: ProjectDoc) => void;
+  upsertProject: (project: ProjectListItem) => void;
   removeProject: (projectId: string) => void;
   /** Live index runs keyed by `repoRunKey(projectId, repoFullName)`. */
   indexRuns: Record<string, RepoIndexRun>;

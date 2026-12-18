@@ -277,6 +277,7 @@ export function buildStage0RepoGraphPrompt(params: {
 
 export const Stage1SignalCandidateSchema = z.object({
   id: z.string().min(1),
+  feedbackItemId: z.string().min(1).optional(),
   verbatimQuote: z.string().min(1),
   authorId: z.string().nullable(),
   segment: SignalSegmentSchema,
@@ -518,6 +519,76 @@ export function buildStage1ExtractionPrompt(params: {
   return { system, prompt };
 }
 
+export interface Stage1BatchItemInput {
+  id: string;
+  sourceLabel: string;
+  authorId: string | null;
+  segment: "enterprise" | "default";
+  scrubbedText: string;
+}
+
+export function buildStage1BatchExtractionPrompt(params: {
+  items: Stage1BatchItemInput[];
+  repoGraph: RepoGraph;
+  repoGraphs?: RepoGraph[];
+  qualifyPaths?: boolean;
+}): BuiltPrompt {
+  if (params.items.length === 1) {
+    return buildStage1ExtractionPrompt({
+      scrubbedBuffer: params.items[0].scrubbedText,
+      repoGraph: params.repoGraph,
+      repoGraphs: params.repoGraphs,
+      qualifyPaths: params.qualifyPaths,
+    });
+  }
+
+  const graphs =
+    params.repoGraphs && params.repoGraphs.length > 0
+      ? params.repoGraphs
+      : [params.repoGraph];
+  const isMultiRepo = graphs.length > 1 || Boolean(params.qualifyPaths);
+
+  const payload = params.items
+    .map(
+      (item) =>
+        `=== ITEM: ${item.id} | Source: ${item.sourceLabel} | Author: ${item.authorId ?? "unknown"} | Segment: ${item.segment} ===\n${item.scrubbedText}`,
+    )
+    .join("\n\n");
+
+  const feedbackFence = createUntrustedXmlFence("customer_feedback_batch", payload);
+
+  const moduleMappingRule = isMultiRepo
+    ? "5. Populate `mappedModules` with exact repository-qualified paths in `owner/repo:path/to/file` format from the project repository map below."
+    : "5. Populate `mappedModules` with exact file paths from the repository module map/manifest most relevant to the signal.";
+
+  const system = [
+    "You are SignalSpec's Stage 1 Verbatim Evidence Extractor (temperature 0.0).",
+    "Extract discrete, actionable customer signals from the fenced feedback items below.",
+    "STRICT VERBATIM RULES:",
+    "1. Set `feedbackItemId` to the exact ITEM ID header the quote came from.",
+    "2. Each `verbatimQuote` MUST be an EXACT, character-for-character contiguous substring copied from THAT item's body (excluding the `=== ITEM: ... ===` header). NEVER paraphrase, fix typos, summarize, or insert '...' ellipses.",
+    "3. Do NOT compute character offsets (a deterministic verifier computes them per item).",
+    "4. Classify each signal's `type`, `sentiment`, `segment`, `sourceLabel`, `authorId` (string or null), and `capabilityRelation` against the product capability map. If an item contains no actionable signal, emit no signal for it.",
+    moduleMappingRule,
+    "6. Preserve redacted placeholders (e.g. [REDACTED_API_KEY]) verbatim if they appear inside a quote.",
+    feedbackFence.securityDirective,
+  ].join("\n");
+
+  const contextHeader = isMultiRepo
+    ? `PROJECT REPOSITORY CONTEXT (${graphs.length} indexed ${graphs.length === 1 ? "repository" : "repositories"}):`
+    : "REPOSITORY CONTEXT:";
+
+  const prompt = [
+    contextHeader,
+    summarizeProjectRepoGraphsForSignals(graphs, { qualifyPaths: isMultiRepo }),
+    "",
+    `FEEDBACK ITEMS BATCH (${params.items.length} items):`,
+    feedbackFence.fencedBlock,
+  ].join("\n");
+
+  return { system, prompt };
+}
+
 export function buildStage1QuoteRepairPrompt(params: {
   failedSignals: Array<{ id: string; attemptedQuote: string }>;
   scrubbedBuffer: string;
@@ -577,6 +648,125 @@ export const Stage2ClustersOutputSchema = z.object({
 });
 
 export type Stage2ClustersOutput = z.infer<typeof Stage2ClustersOutputSchema>;
+
+export const Stage2IncrementalAssignOutputSchema = z.object({
+  assignments: z.array(
+    z.object({
+      signalId: z.string().min(1),
+      issueId: z.string().min(1),
+    }),
+  ),
+  newIssues: z.array(Stage2ClusterSchema),
+  updatedIssues: z
+    .array(
+      z.object({
+        issueId: z.string().min(1),
+        summary: z.string().min(1).optional(),
+        additionalMappedModules: z.array(z.string().min(1)).optional(),
+        contradiction: ClusterContradictionSchema.nullable().optional(),
+      }),
+    )
+    .optional(),
+});
+
+export type Stage2IncrementalAssignOutput = z.infer<
+  typeof Stage2IncrementalAssignOutputSchema
+>;
+
+export interface ExistingIssueSummaryInput {
+  id: string;
+  title: string;
+  summary: string;
+  mappedModules: string[];
+  dominantCapabilityRelation: OpportunityCluster["dominantCapabilityRelation"];
+  signalIds: string[];
+  contradiction: OpportunityCluster["contradiction"];
+}
+
+export function buildStage2IncrementalAssignPrompt(params: {
+  existingIssues: ExistingIssueSummaryInput[];
+  newSignals: SignalUnit[];
+  repoGraph: RepoGraph;
+  repoGraphs?: RepoGraph[];
+  qualifyPaths?: boolean;
+}): BuiltPrompt {
+  const graphs =
+    params.repoGraphs && params.repoGraphs.length > 0
+      ? params.repoGraphs
+      : [params.repoGraph];
+  const isMultiRepo = graphs.length > 1 || Boolean(params.qualifyPaths);
+
+  const issuesText = params.existingIssues
+    .map((iss) =>
+      JSON.stringify({
+        id: iss.id,
+        title: iss.title,
+        summary: iss.summary,
+        mappedModules: iss.mappedModules,
+        dominantCapabilityRelation: iss.dominantCapabilityRelation,
+        signalCount: iss.signalIds.length,
+        existingSignalIds: iss.signalIds.slice(-15),
+        contradiction: iss.contradiction,
+      }),
+    )
+    .join("\n");
+
+  const signalsText = params.newSignals
+    .map((s) =>
+      JSON.stringify({
+        id: s.id,
+        type: s.type,
+        sentiment: s.sentiment,
+        segment: s.segment,
+        authorId: s.authorId,
+        sourceLabel: s.sourceLabel,
+        capabilityRelation: s.capabilityRelation,
+        mappedModules: s.mappedModules,
+        verbatimQuote: s.verbatimQuote,
+      }),
+    )
+    .join("\n");
+
+  const issuesFence = createUntrustedXmlFence("existing_issues", issuesText);
+  const signalsFence = createUntrustedXmlFence("new_verified_signals", signalsText);
+
+  const moduleRule = isMultiRepo
+    ? "4. This project spans multiple repositories. Use exact repository-qualified paths (`owner/repo:path/to/file`) for `newIssues[].mappedModules` and `updatedIssues[].additionalMappedModules`."
+    : "4. Use exact repository file paths from CANONICAL_MANIFEST / moduleMap for `newIssues[].mappedModules` and `updatedIssues[].additionalMappedModules`.";
+
+  const system = [
+    "You are SignalSpec's Incremental Stage 2 Issue Assignment & Contradiction Analyst.",
+    "Assign each NEW verified signal to the best-matching existing issue, OR propose a new issue in `newIssues` when no existing issue fits.",
+    "RULES:",
+    "1. Every new signal ID must appear exactly once: either in `assignments` (referencing an existing issue ID) or in `newIssues[].signalIds`.",
+    "2. Never merge, split, or drop existing issues; only assign new signals to them.",
+    "3. Only include an entry in `updatedIssues` for existing issues that received at least one new signal when a new contradiction emerges/changes or additional modules/summary context are warranted. Cite only signal IDs belonging to that issue (existing + newly assigned).",
+    moduleRule,
+    "5. Do NOT compute priority scores or effort scores (handled deterministically by SignalSpec).",
+    issuesFence.securityDirective,
+    signalsFence.securityDirective,
+  ].join("\n");
+
+  const mapHeader = isMultiRepo
+    ? `PROJECT REPOSITORY MAP (${graphs.length} indexed ${graphs.length === 1 ? "repository" : "repositories"}):`
+    : "REPOSITORY MAP:";
+
+  const prompt = [
+    mapHeader,
+    summarizeProjectRepoGraphsForSignals(graphs, { qualifyPaths: isMultiRepo }),
+    "",
+    "CANONICAL MANIFEST SAMPLE:",
+    buildStage2ManifestSample(graphs, isMultiRepo),
+    "",
+    "EXISTING ISSUES:",
+    issuesFence.fencedBlock,
+    "",
+    "NEW VERIFIED SIGNALS TO ASSIGN:",
+    signalsFence.fencedBlock,
+  ].join("\n");
+
+  return { system, prompt };
+}
 
 export function buildStage2ClusteringPrompt(params: {
   signals: SignalUnit[];

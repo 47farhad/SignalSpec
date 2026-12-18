@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { ArrowUpRight, Lock, Search } from 'lucide-react';
 import type { ProjectDoc, ProjectRepoRef, RepoSuggestion, RepoSuggestionsResponse } from '@/types/signalspec';
 import { GITHUB_PUBLIC_REPO_REGEX, PROJECT_LIMITS } from '@/lib/constants';
-import { Button, Input, ModalShell, MonoText, buttonClasses, cn } from '@/components/ui';
+import { Badge, Button, Input, ModalShell, MonoText, buttonClasses, cn } from '@/components/ui';
 import { useBYOKKeys } from '@/hooks/useBYOKKeys';
 import { repoStatus, useRequiredProjects } from '@/hooks/useProjects';
 import { RepoStatusDot } from './RepoChip';
@@ -186,6 +186,8 @@ function SettingsBody({ project, onClose }: { project: ProjectDoc; onClose: () =
             {s.repo.fullName}
           </MonoText>
           {s.repo.private && <Lock className="size-3 shrink-0 text-fg-subtle" aria-label="Private" />}
+          {s.repo.fork && <Badge tone="neutral">Fork</Badge>}
+          {s.repo.archived && <Badge tone="neutral">Archived</Badge>}
         </div>
         <p className="truncate text-meta text-fg-subtle">
           {showReason && s.reason ? s.reason : [s.repo.language, s.repo.updatedAt && `updated ${updatedAgo(s.repo.updatedAt)}`].filter(Boolean).join(' · ')}

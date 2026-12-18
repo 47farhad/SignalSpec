@@ -577,6 +577,15 @@ describe('project routing', () => {
     expect(route.push.mock.calls).toHaveLength(calls);
   });
 
+  it('returns from an issue to the list with Esc, but not while typing', async () => {
+    await mountShell();
+    fireEvent.click(within(queueItem('CL-03')).getByRole('button', { name: /Edit \/ Override/ }));
+    fireEvent.keyDown(screen.getByLabelText('Add module path'), { key: 'Escape' });
+    expect(route.push).not.toHaveBeenCalledWith('/projects/demo-dub');
+    press('Escape');
+    expect(route.push).toHaveBeenLastCalledWith('/projects/demo-dub');
+  });
+
   it('shows repo context on the card and in the issue\'s Touches line', async () => {
     await mountShell();
     expect(within(queueItem('CL-03')).getAllByTitle('dubinc/dub').length).toBeGreaterThan(0);
@@ -584,12 +593,19 @@ describe('project routing', () => {
     expect(within(touches).getAllByText('dub').length).toBeGreaterThan(0);
   });
 
-  it('blocks Solve until every repo the issue touches is indexed', async () => {
+  it('returns focus to the issue row when leaving the detail for the list', async () => {
+    await mountShell();
+    expect(queueItem('CL-03').querySelector('button')).not.toHaveFocus();
+    act(() => route.set({}));
+    await waitFor(() => expect(queueItem('CL-03').querySelector('button')).toHaveFocus());
+  });
+
+  it.each(['acme/api:src/jobs/invoice.ts', 'ACME/Api:src/jobs/invoice.ts'])('blocks Solve until every repo the issue touches is indexed (%s)', async (module) => {
     const snapshot = createDemoDubWorkspaceSnapshot();
     snapshot.workspace.ownerType = 'github';
     delete snapshot.solutionSetsByClusterId['CL-03'];
     snapshot.workspace.repos.push({ repoFullName: 'acme/api', repoSource: 'oauth', repoSnapshotPath: null, addedAt: '2026-01-01T00:00:00.000Z' });
-    snapshot.latestRun!.clusters.find((c) => c.id === 'CL-03')!.mappedModules.push('acme/api:src/jobs/invoice.ts');
+    snapshot.latestRun!.clusters.find((c) => c.id === 'CL-03')!.mappedModules.push(module);
     const projects = {
       auth: { status: 'ready', me: { authenticated: true, localBridgeEnabled: false, githubOAuthConfigured: true } },
       projects: { status: 'ready', items: [] },

@@ -62,6 +62,16 @@ resource "google_cloud_run_v2_service" "signalspec" {
       }
 
       env {
+        name  = "INGEST_TICK_AUDIENCE"
+        value = local.ingest_tick_url
+      }
+
+      env {
+        name  = "INGEST_TICK_SA_EMAIL"
+        value = google_service_account.scheduler.email
+      }
+
+      env {
         name = "SESSION_ENCRYPTION_KEY"
         value_source {
           secret_key_ref {

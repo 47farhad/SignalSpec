@@ -3,9 +3,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { ArrowLeft, Check, GitBranch, Inbox, LoaderCircle, RefreshCw, ScrollText, Upload } from 'lucide-react';
-import type { HydratedWorkspacePayload, RunSignalsRequest, SignalRunDoc, SolutionSetDoc, SolveClusterRequest } from '@/types/signalspec';
-import { DEMO_WORKSPACE_ID } from '@/lib/constants';
+import { ArrowLeft, Check, GitBranch, Inbox, LoaderCircle, RefreshCw, ScrollText, Upload, X } from 'lucide-react';
+import type {
+  HydratedWorkspacePayload,
+  RecordVisitResponse,
+  RunSignalsRequest,
+  SignalRunDoc,
+  SolutionSetDoc,
+  SolveClusterRequest,
+  StoreFeedbackResponse,
+} from '@/types/signalspec';
+import { BACKGROUND_PROCESS_INTERVAL_MIN, DEMO_WORKSPACE_ID } from '@/lib/constants';
+import { useProcessingMode } from '@/hooks/useAccountKey';
 import { useBYOKKeys } from '@/hooks/useBYOKKeys';
 import { useFeedbackInbox } from '@/hooks/useFeedbackInbox';
 import { useSSEStream } from '@/hooks/useSSEStream';
@@ -15,9 +24,10 @@ import { Badge, Button, buttonClasses, cn } from '@/components/ui';
 import { RepoGraphDrawer } from '@/components/modals/RepoGraphDrawer';
 import { EvidenceDrawer } from '@/components/evidence/EvidenceDrawer';
 import { DualHandoffPanel } from '@/components/handoff/DualHandoffPanel';
+import { BackgroundStatus, sourceLine } from '@/components/projects/BackgroundStatus';
 import { ProjectNotice, SignInNotice } from '@/components/projects/ProjectOnboarding';
 import { ProjectSetupCard } from '@/components/projects/ProjectSetupCard';
-import { splitRepoPath } from '@/components/projects/RepoChip';
+import { findByRepo, repoKey, splitRepoPath } from '@/components/projects/RepoChip';
 import { SSEProgressRail } from './SSEProgressRail';
 import { FeedbackIngestionPanel, type FeedbackSubmission } from './FeedbackIngestionPanel';
 import { OpportunityQueuePane } from './OpportunityQueuePane';
@@ -111,9 +121,12 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
   const entryMode = useSearchParams().get('entry');
   const projects = useProjects();
   const ws = useWorkspaceState(projectId, initialData, issueId ?? null);
-  const { workspace, latestRun, selectedCluster, compiledSpec, refreshWorkspace, setSignalRun, upsertSolutionSet } = ws;
+  const { workspace, latestRun, selectedCluster, compiledSpec, refreshWorkspace, pollBackground, setSignalRun, upsertSolutionSet } = ws;
   const byok = useBYOKKeys();
   const hasCredentials = byok.hasActiveKey || byok.hasPasscode;
+  const processing = useProcessingMode(projectId !== DEMO_WORKSPACE_ID);
+  // Interactive runs use the session key first, then the saved key / Vertex AI server-side.
+  const canProcess = hasCredentials || processing.mode !== 'none';
 
   const feedbackStream = useSSEStream();
   const solveStream = useSSEStream();
@@ -122,7 +135,16 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
 
   const [showDemoReplay, setShowDemoReplay] = useState(entryMode === 'demo' && projectId === DEMO_WORKSPACE_ID);
   const [ingestOpen, setIngestOpen] = useState(false);
+  const [runToast, setRunToast] = useState<string | null>(null);
+  const [activityKind, setActivityKind] = useState<'process' | 'rebuild'>('process');
+  const [dismissedSince, setDismissedSince] = useState<string | null>(null);
   const [solvingClusterId, setSolvingClusterId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!runToast) return;
+    const timer = setTimeout(() => setRunToast(null), 6000);
+    return () => clearTimeout(timer);
+  }, [runToast]);
 
   const isDemo = workspace?.ownerType === 'demo';
   const feedbackInbox = useFeedbackInbox(projectId, isDemo);
@@ -141,17 +163,27 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
     if (previous !== null && listedSignature !== previous && !isDemo) void refreshWorkspace();
   }, [listedSignature, isDemo, refreshWorkspace]);
 
-  // Moving between issues moves focus to the new issue's title.
+  // Moving between issues moves focus to the new issue's title; leaving for the list returns it to that issue's row.
   const focusedIssueRef = useRef(issueId);
   useEffect(() => {
-    if (focusedIssueRef.current === issueId) return;
+    const previous = focusedIssueRef.current;
+    if (previous === issueId) return;
     focusedIssueRef.current = issueId;
-    document.getElementById('issue-title')?.focus();
+    if (issueId) {
+      document.getElementById('issue-title')?.focus();
+      return;
+    }
+    const row = [...document.querySelectorAll<HTMLElement>('[data-cluster-id]')].find((el) => el.dataset.clusterId === previous);
+    row?.querySelector('button')?.focus();
   }, [issueId, selectedCluster]);
 
-  // `j` / `k` step through issues in the active lens's rank order.
+  // `j` / `k` step through issues in the active lens's rank order; `Esc` returns from an issue to the list.
   const stepRef = useRef<(delta: 1 | -1) => void>(() => undefined);
+  const backRef = useRef<() => void>(() => undefined);
   useEffect(() => {
+    backRef.current = () => {
+      if (issueId) router.push(`/projects/${encodeURIComponent(projectId)}`);
+    };
     stepRef.current = (delta) => {
       const order = ws.rankedClusters.map((r) => r.clusterId);
       const next = order[Math.min(order.length - 1, Math.max(0, order.indexOf(issueId ?? '') + delta))];
@@ -164,41 +196,157 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
       if (document.querySelector('[aria-modal="true"]')) return;
       if (event.key === 'j') stepRef.current(1);
       if (event.key === 'k') stepRef.current(-1);
+      if (event.key === 'Escape' && !event.defaultPrevented) backRef.current();
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // ---- Stages 1–2 · Feedback run -----------------------------------------
+  // ---- Feedback: store, process now, rebuild --------------------------------
 
   const lastSubmissionRef = useRef<FeedbackSubmission | null>(null);
-  const runFeedback = useCallback(
+  /** 409 = another run holds the project lease: say so and refresh the status instead of retrying. */
+  const onRunError = useCallback(
+    (error: { code: string; status?: number }) => {
+      if (error.status !== 409 && error.code !== 'PROCESSING_IN_PROGRESS') return;
+      setRunToast('Already processing. New issues appear when it finishes.');
+      void pollBackground();
+    },
+    [pollBackground],
+  );
+
+  const processNow = useCallback(
     (submission: FeedbackSubmission) => {
       lastSubmissionRef.current = submission;
-      const inboxItemIds = 'inboxItemIds' in submission ? submission.inboxItemIds : undefined;
-      const body: RunSignalsRequest =
-        'rawText' in submission
-          ? { workspaceId: projectId, rawText: submission.rawText }
-          : { workspaceId: projectId, rows: submission.rows };
-      let receivedRun = false;
+      setActivityKind('process');
+      const body: RunSignalsRequest = { workspaceId: projectId, ...submission };
       void runFeedbackStream('/api/signals/run', body, {
         onStageComplete: (stage, payload) => {
-          if (stage !== 'stage_2') return;
-          receivedRun = true;
-          const runDoc = payload as SignalRunDoc;
-          setSignalRun(runDoc);
-          if (inboxItemIds && inboxItemIds.length > 0) {
-            void feedbackInbox.markConsumed(inboxItemIds, runDoc.id);
-          }
+          if (stage === 'stage_2') setSignalRun((payload as SignalRunDoc | null) ?? null);
         },
-        onComplete: () => {
-          if (!receivedRun) void refreshWorkspace();
+        onComplete: (done) => {
+          void refreshWorkspace();
+          void feedbackInbox.refreshInbox();
           setIngestOpen(false);
+          const summary = done?.summary ?? {};
+          const totalSignals = typeof summary.totalSignals === 'number' ? summary.totalSignals : 0;
+          const clusterCount = typeof summary.clusterCount === 'number' ? summary.clusterCount : 0;
+          setRunToast(
+            summary.cacheHit
+              ? 'Feedback already up to date.'
+              : `Feedback processed · ${totalSignals} ${totalSignals === 1 ? 'signal' : 'signals'} across ${clusterCount} ${clusterCount === 1 ? 'issue' : 'issues'}.`,
+          );
         },
+        onError: onRunError,
       });
     },
-    [projectId, runFeedbackStream, setSignalRun, refreshWorkspace, feedbackInbox],
+    [projectId, runFeedbackStream, setSignalRun, refreshWorkspace, feedbackInbox, onRunError],
   );
+
+  /** Stores feedback without a model; resolves to an error message or `null`. */
+  const addToProject = useCallback(
+    async (submission: FeedbackSubmission): Promise<string | null> => {
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/feedback`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(submission),
+        });
+        const json: unknown = await res.json().catch(() => null);
+        if (!res.ok) {
+          const message = (json as { error?: unknown } | null)?.error;
+          return typeof message === 'string' ? message : `Couldn’t add feedback (HTTP ${res.status}).`;
+        }
+        const { added } = json as StoreFeedbackResponse;
+        setRunToast(
+          added === 0
+            ? 'Those items were already in this project.'
+            : `Added ${added} ${added === 1 ? 'item' : 'items'}. ${
+                processing.mode === 'none'
+                  ? 'They’ll wait until background processing is set up.'
+                  : `They’ll be processed within ${BACKGROUND_PROCESS_INTERVAL_MIN} min.`
+              }`,
+        );
+        void pollBackground();
+        void feedbackInbox.refreshInbox();
+        return null;
+      } catch {
+        return 'Network error. Try again.';
+      }
+    },
+    [projectId, processing.mode, pollBackground, feedbackInbox],
+  );
+
+  const rebuildIssues = useCallback(() => {
+    setActivityKind('rebuild');
+    let issueCount = 0;
+    void runFeedbackStream(`/api/projects/${encodeURIComponent(projectId)}/rebuild`, undefined, {
+      onStageComplete: (stage, payload) => {
+        if (stage !== 'rebuild') return;
+        const run = (payload as SignalRunDoc | null) ?? null;
+        issueCount = run?.clusters.length ?? 0;
+        setSignalRun(run);
+      },
+      onComplete: () => {
+        void refreshWorkspace();
+        setRunToast(`Issues rebuilt. ${issueCount} ${issueCount === 1 ? 'issue' : 'issues'} · your merges and splits were kept.`);
+      },
+      onError: onRunError,
+    });
+  }, [projectId, runFeedbackStream, setSignalRun, refreshWorkspace, onRunError]);
+
+  // ---- Background status: visit, dismiss, quiet polling --------------------
+
+  const visitUrl = `/api/projects/${encodeURIComponent(projectId)}/visit`;
+  const visitSyncRef = useRef({ listed, projects });
+  visitSyncRef.current = { listed, projects };
+  const syncListedVisit = useCallback((res: Response) => {
+    if (!res.ok) return;
+    void res
+      .json()
+      .then((json: RecordVisitResponse | null) => {
+        const { listed: curListed, projects: curProjects } = visitSyncRef.current;
+        if (json?.advanced && curListed && curProjects) {
+          curProjects.upsertProject({ ...curListed, lastVisitAt: json.lastVisitAt });
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    if (isDemo || ws.status !== 'ready') return;
+    void fetch(visitUrl, { method: 'POST', credentials: 'same-origin' })
+      .then(syncListedVisit)
+      .catch(() => undefined);
+  }, [isDemo, ws.status, visitUrl, syncListedVisit]);
+
+  const sinceLastVisit = ws.sinceLastVisit && ws.sinceLastVisit.since !== dismissedSince ? ws.sinceLastVisit : null;
+  const dismissSinceLastVisit = useCallback(() => {
+    setDismissedSince(ws.sinceLastVisit?.since ?? null);
+    // The demo snapshot hides the bar for this session only.
+    if (!isDemo) {
+      void fetch(visitUrl, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dismiss: true }),
+      })
+        .then(syncListedVisit)
+        .catch(() => undefined);
+    }
+  }, [ws.sinceLastVisit, isDemo, visitUrl, syncListedVisit]);
+
+  const streaming = feedbackStream.isStreaming;
+  useEffect(() => {
+    if (isDemo || ws.status !== 'ready') return;
+    const timer = setInterval(async () => {
+      if (document.visibilityState !== 'visible' || streaming) return;
+      const result = await pollBackground();
+      if (result?.processed) setRunToast(`Feedback processed: ${result.count} ${result.count === 1 ? 'item' : 'items'}.`);
+      else if (result?.paused) setRunToast('Background processing paused for this project.');
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [isDemo, ws.status, streaming, pollBackground]);
 
   // ---- Stage 4 · On-demand issue solve -----------------------------------
 
@@ -216,6 +364,17 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
   );
 
   const openBYOK = byok.openBYOKModal;
+  const feedbackRail = (
+    <SSEProgressRail
+      isStreaming={feedbackStream.isStreaming}
+      progress={feedbackStream.progress}
+      completedStages={feedbackStream.completedStages}
+      error={feedbackStream.error}
+      onCancel={feedbackStream.cancelStream}
+      onRetry={() => (activityKind === 'rebuild' ? rebuildIssues() : processNow(lastSubmissionRef.current ?? {}))}
+      onConfigureKey={openBYOK}
+    />
+  );
 
   // ---- Gates, loading, errors --------------------------------------------
 
@@ -299,7 +458,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
 
   // Solving needs every repo the issue touches (and at least one repo overall) to be indexed.
   const unindexedForIssue = selectedCluster
-    ? notIndexed.find((repo) => selectedCluster.mappedModules.some((m) => splitRepoPath(m, primaryRepo).repoFullName === repo))
+    ? notIndexed.find((repo) => selectedCluster.mappedModules.some((m) => repoKey(splitRepoPath(m, primaryRepo).repoFullName) === repoKey(repo)))
     : undefined;
   const solveBlockedReason =
     indexedCount === 0
@@ -343,6 +502,22 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
               {indexingCount} indexing
             </span>
           )}
+          {ws.background && (
+            <BackgroundStatus
+              background={ws.background}
+              pendingCount={ws.pendingCount}
+              mode={processing.mode}
+              credential={processing.credential}
+              demo={isDemo}
+              activity={feedbackStream.isStreaming ? activityKind : null}
+              percent={feedbackStream.progress?.percent ?? null}
+              canProcess={canProcess}
+              onProcessNow={() => processNow({})}
+              onSetUp={(tab) => openBYOK(tab ? { provider: tab } : undefined)}
+            >
+              {feedbackStream.isStreaming && !ingestOpen && feedbackRail}
+            </BackgroundStatus>
+          )}
         </div>
 
         <div className="order-last flex w-full min-w-0 items-center gap-2 md:order-none md:mx-auto md:w-auto">
@@ -377,9 +552,9 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
           >
             <Upload className="size-3.5" aria-hidden="true" />
             <span className="sr-only sm:not-sr-only">{isDemo ? 'Pre-Indexed Demo' : 'Add feedback'}</span>
-            {!isDemo && feedbackInbox.unreadCount > 0 && (
+            {!isDemo && ws.pendingCount > 0 && (
               <span className="rounded-full bg-info-bg px-1.5 font-mono text-2xs tabular-nums text-info">
-                {feedbackInbox.unreadCount}
+                {ws.pendingCount}
               </span>
             )}
           </Button>
@@ -406,18 +581,40 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
             manifest={ws.manifest}
             primaryRepoFullName={primaryRepo}
             onClusterAction={ws.applyClusterAction}
+            sinceLastVisit={sinceLastVisit}
+            onDismissSinceLastVisit={dismissSinceLastVisit}
             emptyState={
               <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
                 <span className="flex size-10 items-center justify-center rounded-full bg-surface shadow-paper">
                   <Inbox className="size-4 text-fg-subtle" aria-hidden="true" />
                 </span>
-                <p className="text-[13px] font-medium text-fg">No issues yet</p>
-                <p className="text-meta text-fg-subtle">Add customer feedback and SignalSpec turns it into prioritized issues.</p>
-                {!isDemo && (
-                  <Button variant="secondary" onClick={() => setIngestOpen(true)} disabled={addFeedbackBlocked}>
-                    <Upload className="size-3.5" aria-hidden="true" />
-                    Add feedback
-                  </Button>
+                {!isDemo && ws.pendingCount > 0 ? (
+                  <>
+                    <p className="text-[13px] font-medium text-fg">
+                      {ws.pendingCount} {ws.pendingCount === 1 ? 'item' : 'items'} waiting to be processed.
+                    </p>
+                    {processing.mode === 'none' && (
+                      <Button variant="primary" onClick={openBYOK}>
+                        Set up background processing
+                      </Button>
+                    )}
+                    {canProcess && (
+                      <Button variant={processing.mode === 'none' ? 'ghost' : 'secondary'} onClick={() => processNow({})} disabled={feedbackStream.isStreaming}>
+                        Process now
+                      </Button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p className="text-[13px] font-medium text-fg">No issues yet</p>
+                    <p className="text-meta text-fg-subtle">Add customer feedback and SignalSpec turns it into prioritized issues.</p>
+                    {!isDemo && (
+                      <Button variant="secondary" onClick={() => setIngestOpen(true)} disabled={addFeedbackBlocked}>
+                        <Upload className="size-3.5" aria-hidden="true" />
+                        Add feedback
+                      </Button>
+                    )}
+                  </>
                 )}
               </div>
             }
@@ -429,7 +626,14 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
 
           <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-18 px-5 pb-24 pt-8 lg:px-10">
             {!isDemo && !selectedCluster && (
-              <ProjectSetupCard projectId={projectId} repos={repos} hasRun={latestRun !== null} onOpenSettings={openSettings} onAddFeedback={() => setIngestOpen(true)} />
+              <ProjectSetupCard
+                projectId={projectId}
+                repos={repos}
+                hasRun={latestRun !== null}
+                background={processing.mode === 'none' ? null : sourceLine(processing.mode, processing.credential)}
+                onOpenSettings={openSettings}
+                onAddFeedback={() => setIngestOpen(true)}
+              />
             )}
 
             {selectedCluster ? (
@@ -518,6 +722,25 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
         </div>
       )}
 
+      {/* ---- Feedback run summary toast (never modal: lens shortcuts stay live) ---- */}
+      {runToast && !showDemoReplay && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 left-5 z-40 flex w-[calc(100vw-2.5rem)] animate-toast-in items-start justify-between gap-3 rounded-paper bg-surface px-4 py-3 text-meta text-fg shadow-overlay sm:w-[400px] lg:left-[280px] xl:left-[284px]"
+        >
+          <span className="tabular-nums text-fg-muted">{runToast}</span>
+          <button
+            type="button"
+            onClick={() => setRunToast(null)}
+            aria-label="Dismiss notification"
+            className="focus-ring -mr-1 -mt-0.5 rounded p-0.5 text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
+          >
+            <X className="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
       {/* ---- Overlays ------------------------------------------------------ */}
       <FeedbackIngestionPanel
         open={ingestOpen}
@@ -527,24 +750,36 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
         readOnly={isDemo}
         repoIndexed={indexedCount > 0}
         pendingRepos={notIndexed}
-        hasCredentials={hasCredentials}
+        pendingCount={ws.pendingCount}
+        storedCount={ws.storedCount}
+        retentionDays={ws.retentionDays}
+        hasCredentials={canProcess}
         isStreaming={feedbackStream.isStreaming}
-        progressRail={
-          <SSEProgressRail
-            isStreaming={feedbackStream.isStreaming}
-            progress={feedbackStream.progress}
-            completedStages={feedbackStream.completedStages}
-            error={feedbackStream.error}
-            onCancel={feedbackStream.cancelStream}
-            onRetry={() => lastSubmissionRef.current && runFeedback(lastSubmissionRef.current)}
-            onConfigureKey={openBYOK}
-          />
+        rebuilding={ws.background?.state === 'rebuilding' || (feedbackStream.isStreaming && activityKind === 'rebuild')}
+        statusLine={
+          ws.background && (
+            <BackgroundStatus
+              variant="inline"
+              background={ws.background}
+              pendingCount={ws.pendingCount}
+              mode={processing.mode}
+              credential={processing.credential}
+              demo={isDemo}
+              activity={feedbackStream.isStreaming ? activityKind : null}
+              canProcess={canProcess}
+              onProcessNow={() => processNow({})}
+              onSetUp={(tab) => openBYOK(tab ? { provider: tab } : undefined)}
+            />
+          )
         }
-        onSubmit={runFeedback}
+        progressRail={feedbackRail}
+        onAdd={addToProject}
+        onProcess={processNow}
+        onRebuild={rebuildIssues}
         onConfigureKey={openBYOK}
       />
       {projects && (
-        <RepoGraphDrawer open={graphTarget !== null} onClose={projects.closeRepoGraph} repoGraph={graphTarget ? (ws.repoGraphs[graphTarget.repoFullName] ?? null) : null} />
+        <RepoGraphDrawer open={graphTarget !== null} onClose={projects.closeRepoGraph} repoGraph={graphTarget ? (findByRepo(ws.repoGraphs, graphTarget.repoFullName) ?? null) : null} />
       )}
       <EvidenceDrawer
         open={ws.isEvidenceDrawerOpen}
@@ -556,7 +791,8 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
           if (signalId) ws.openEvidenceForSignal(signalId);
         }}
         activeCluster={selectedCluster}
-        repoGraph={ws.repoGraph}
+        repoGraphs={ws.repoGraphs}
+        primaryRepoFullName={primaryRepo}
         onUpdateSignalOverride={ws.updateSignalOverride}
       />
     </div>

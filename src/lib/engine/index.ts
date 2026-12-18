@@ -6,9 +6,13 @@
  */
 
 export {
+  CORPUS_ITEM_SEPARATOR,
   PayloadTooLargeError,
+  utf8ByteLength,
   sha256HexSync,
   parseFeedbackCsv,
+  formatStructuredRows,
+  splitFeedbackItems,
   scrubFeedbackInput,
   mapScrubbedSpanToRaw,
   tokenJaccardSimilarity,

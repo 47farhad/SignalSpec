@@ -13,6 +13,7 @@ import {
   DELETE as projectRepoDelete,
   POST as projectRepoPost,
 } from "@/app/api/projects/[id]/repos/route";
+import { GET as privateListGet } from "@/app/api/repos/private-list/route";
 import { GET as suggestionsGet } from "@/app/api/repos/suggestions/route";
 import { GET as workspaceGet } from "@/app/api/workspaces/[id]/route";
 import {
@@ -255,7 +256,12 @@ describe("API routes — /api/projects, /api/repos/suggestions & OAuth redirect"
       "Billing Platform",
     );
 
-    // Add public repo by URL
+    // Add public repo by URL (mock GitHub canonical lookup)
+    vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      expect(url).toBe("https://api.github.com/repos/dubinc/dub");
+      return Response.json({ full_name: "dubinc/dub", default_branch: "main" });
+    });
     const addRes = await projectRepoPost(
       makeReq(`http://localhost:3000/api/projects/${project.id}/repos`, {
         method: "POST",
@@ -404,6 +410,8 @@ describe("API routes — /api/projects, /api/repos/suggestions & OAuth redirect"
               owner: { login: "acme" },
               default_branch: "main",
               private: true,
+              fork: true,
+              archived: false,
               description: "Billing dashboard",
               language: "TypeScript",
               topics: ["payments"],
@@ -442,6 +450,8 @@ describe("API routes — /api/projects, /api/repos/suggestions & OAuth redirect"
     ]);
     expect(body.suggestions[0].reason).toContain("“billing”");
     expect(body.suggestions[0].reason).toContain("acme/billing-api");
+    expect(body.suggestions[0].repo.fork).toBe(true);
+    expect(body.suggestions[0].repo.archived).toBe(false);
 
     // Refreshed session cookie was written back
     const setCookie = res.headers.get("set-cookie") ?? "";
@@ -533,5 +543,171 @@ describe("API routes — /api/projects, /api/repos/suggestions & OAuth redirect"
     );
     expect(cbRes.status).toBe(302);
     expect(cbRes.headers.get("location")).toBe("http://localhost:3000/projects");
+  });
+
+  it("preserves rotated OAuth session cookie on error responses in suggestions and private-list", async () => {
+    const alice = makeSessionCookie("101", "alice");
+
+    // 1. suggestions: page 1 returns 401 -> refresh -> page 1 succeeds with next link -> page 2 returns 403 rate limit
+    let pageCalls = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://github.com/login/oauth/access_token") {
+        return Response.json({
+          access_token: "ghu_rotated_sugg_111",
+          refresh_token: "ghr_rotated_sugg_111",
+          expires_in: 28800,
+        });
+      }
+      if (url.startsWith("https://api.github.com/user/repos")) {
+        pageCalls++;
+        if (pageCalls === 1) {
+          return new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 });
+        }
+        if (pageCalls === 2) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 10,
+                full_name: "acme/billing-a",
+                owner: { login: "acme" },
+                default_branch: "main",
+                private: false,
+                description: null,
+              },
+            ]),
+            {
+              status: 200,
+              headers: {
+                link: '<https://api.github.com/user/repos?page=2&per_page=100>; rel="next"',
+              },
+            },
+          );
+        }
+        return new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+          status: 403,
+          headers: { "x-ratelimit-remaining": "0" },
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const suggErrRes = await suggestionsGet(
+      makeReq("http://localhost:3000/api/repos/suggestions?name=billing", { cookie: alice }),
+    );
+    expect(suggErrRes.status).toBe(429);
+    const suggCookieVal = /signalspec_gh_session=([^;]+)/.exec(
+      suggErrRes.headers.get("set-cookie") ?? "",
+    )?.[1];
+    expect(decryptPayload<GitHubSessionPayload>(suggCookieVal!)?.refreshToken).toBe(
+      "ghr_rotated_sugg_111",
+    );
+
+    // 2. private-list: 401 -> refresh -> retry returns 403 -> cookie still preserved
+    let listCalls = 0;
+    fetchSpy.mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://github.com/login/oauth/access_token") {
+        return Response.json({
+          access_token: "ghu_rotated_list_222",
+          refresh_token: "ghr_rotated_list_222",
+          expires_in: 28800,
+        });
+      }
+      if (url.startsWith("https://api.github.com/user/repos")) {
+        listCalls++;
+        if (listCalls === 1) {
+          return new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 });
+        }
+        return new Response(JSON.stringify({ message: "Forbidden" }), { status: 403 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const listErrRes = await privateListGet(
+      makeReq("http://localhost:3000/api/repos/private-list", { cookie: alice }),
+    );
+    expect(listErrRes.status).toBe(403);
+    const listCookieVal = /signalspec_gh_session=([^;]+)/.exec(
+      listErrRes.headers.get("set-cookie") ?? "",
+    )?.[1];
+    expect(decryptPayload<GitHubSessionPayload>(listCookieVal!)?.refreshToken).toBe(
+      "ghr_rotated_list_222",
+    );
+  });
+
+  it("POST /api/projects/[id]/repos resolves canonical full_name and defaultBranch from GitHub and returns 404/502 on failure", async () => {
+    process.env.GITHUB_PUBLIC_PAT = "ghp_testpat1234567890";
+    const alice = makeSessionCookie("101", "alice");
+
+    const { project } = (await (
+      await projectsPost(
+        makeReq("http://localhost:3000/api/projects", {
+          method: "POST",
+          cookie: alice,
+          body: { name: "Canonical" },
+        }),
+      )
+    ).json()) as ProjectResponse;
+    const idCtx = { params: Promise.resolve({ id: project.id }) };
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const authHeader = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (url === "https://api.github.com/repos/Acme/Web") {
+        expect(authHeader).toBe("Bearer ghp_testpat1234567890");
+        return Response.json({ full_name: "acme/web", default_branch: "develop" });
+      }
+      if (url === "https://api.github.com/repos/acme/missing") {
+        return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+      }
+      if (url === "https://api.github.com/repos/acme/broken") {
+        return new Response(JSON.stringify({ message: "Internal Error" }), { status: 500 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    // Public repo resolves canonical case + default branch
+    const okRes = await projectRepoPost(
+      makeReq(`http://localhost:3000/api/projects/${project.id}/repos`, {
+        method: "POST",
+        cookie: alice,
+        body: { repoSource: "public", repoFullName: "Acme/Web" },
+      }),
+      idCtx,
+    );
+    expect(okRes.status).toBe(200);
+    const added = ((await okRes.json()) as ProjectResponse).project;
+    expect(added.repos).toHaveLength(1);
+    expect(added.repos[0].repoFullName).toBe("acme/web");
+    expect(added.repos[0].defaultBranch).toBe("develop");
+
+    // 404 when GitHub repo is not found (does not store)
+    const notFoundRes = await projectRepoPost(
+      makeReq(`http://localhost:3000/api/projects/${project.id}/repos`, {
+        method: "POST",
+        cookie: alice,
+        body: { repoSource: "public", repoFullName: "acme/missing" },
+      }),
+      idCtx,
+    );
+    expect(notFoundRes.status).toBe(404);
+
+    // 502 when GitHub upstream fails (does not store)
+    const badGwRes = await projectRepoPost(
+      makeReq(`http://localhost:3000/api/projects/${project.id}/repos`, {
+        method: "POST",
+        cookie: alice,
+        body: { repoSource: "oauth", repoFullName: "acme/broken" },
+      }),
+      idCtx,
+    );
+    expect(badGwRes.status).toBe(502);
+
+    const reloaded = ((await (
+      await projectGet(makeReq(`http://localhost:3000/api/projects/${project.id}`, { cookie: alice }), idCtx)
+    ).json()) as ProjectResponse).project;
+    expect(reloaded.repos.map((r) => r.repoFullName)).toEqual(["acme/web"]);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
 });

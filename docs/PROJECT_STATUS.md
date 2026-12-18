@@ -16,17 +16,19 @@ Built in 6 gated stages (0→5) by an orchestrating agent delegating to subagent
 | 5 | Cloud Run kit, security/spec audit | lint + tsc + **147/147 tests** (15 suites) + build pass |
 | UI | "Paper & Ink" light-theme workspace redesign ([`WORKSPACE_UI_UX_REDESIGN.md`](WORKSPACE_UI_UX_REDESIGN.md)): new tokens + Newsreader serif, 4-chapter single-scroll workspace with sticky chapter nav, replay toast, progressive disclosure; landing swept to stay legible on light | lint + tsc + **167/167 tests** (17 suites) + build pass |
 | Projects | Multi-repo projects ([`PROJECTS_UI_UX.md`](PROJECTS_UI_UX.md)): `WorkspaceDoc` with `name` + `repos[]` and `owner/repo:path` qualification (`repoPaths.ts`), project CRUD + deterministic repo suggestions/search (`q`), `/projects/**` shell + settings dialog, multi-repo Stage 0/1–2/4–5 pipelines & Dual Handoff | lint + tsc + **239/239 tests** (24 suites) + build pass |
+| Background ingestion | Incremental feedback ingestion, opt-in encrypted saved account keys (`users/{uid}/llmCredentials`), account Vertex entitlement, 15-min Cloud Scheduler tick (`POST /api/internal/ingest-tick`), issue rebuild (`POST /api/projects/[id]/rebuild`), 90-day retention, per-user `"Since your last visit"` (`POST /api/projects/[id]/visit`) & UI ([`BACKGROUND_INGESTION_UI.md`](BACKGROUND_INGESTION_UI.md)) | lint + tsc + **354/354 tests** (35 suites) + build + `terraform fmt`/`validate` pass |
 
 ## Deployed state
 
 - GCP project: **`signalspec-prod`** (billing linked). The local default `gcloud` project (`sb-12-prod`) is intentionally untouched — always pass `--project=signalspec-prod`.
 - Cloud Run service `signalspec`, region `asia-south1` (Mumbai): https://signalspec-enndsztika-el.a.run.app
 - Config: min 0 / max 3 instances, 1 vCPU, 1 GiB, concurrency 50, timeout 300s, CPU throttling, `ENABLE_LOCAL_AGENT_BRIDGE=false`.
-- Firestore `(default)` Native DB in `asia-south1` (no TTL/PITR/backups); Artifact Registry `signalspec` in `asia-south1` (keeps latest 2 images); Terraform remote state bucket `signalspec-prod-tfstate` remains in `us-central1` (Always Free US GCS); Secret Manager currently holds `SESSION_ENCRYPTION_KEY` only.
+- Firestore `(default)` Native DB in `asia-south1` (no TTL/PITR/backups); Artifact Registry `signalspec` in `asia-south1` (keeps latest 2 images); Terraform remote state bucket `signalspec-prod-tfstate` remains in `us-central1` (Always Free US GCS); Secret Manager holds `SESSION_ENCRYPTION_KEY`, `GITHUB_PUBLIC_PAT`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` (GitHub App slug `signalspec-app`; live `/api/auth/me` reports `githubOAuthConfigured: true`).
 - Live smoke test (passing): healthz, SSR of `/` and `/workspace/demo-dub`, demo API (24 signals / 4 clusters), workspace create with HttpOnly+Secure cookie, owner read 200, no-cookie read 403, local bridge 403 in prod.
 - IaC/CI: Terraform in `infra/terraform/` and GitHub Actions in `.github/workflows/` (`ci.yml`, `deploy.yml`, `terraform.yml`) with keyless Workload Identity Federation. `deploy.sh` stays as a manual fallback. See `DEPLOYMENT.md` §4b.
 
 - Vertex AI (paid option, test mode): provider `vertex` via ADC (`signalspec-runtime` has `roles/aiplatform.user`; env `GOOGLE_VERTEX_PROJECT`, `GOOGLE_VERTEX_LOCATION=us-central1`). Gated server-side by the mock entitlement cookie from `POST /api/billing/mock-checkout` (`GET /api/billing/entitlement`); see [`VERTEX_PAYMENT_PLAN.md`](VERTEX_PAYMENT_PLAN.md). Pending deploy: terraform apply (enables `aiplatform` / `billingbudgets` APIs, IAM, env) then image deploy.
+- Background ingestion scheduler (`infra/terraform/scheduler.tf`): Cloud Scheduler job `signalspec-ingest-tick` (`*/15 * * * *`), dedicated `signalspec-scheduler` SA, and `INGEST_TICK_AUDIENCE` / `INGEST_TICK_SA_EMAIL` env vars on Cloud Run are pending first Terraform apply.
 - Budget alert: `billingAccounts/01B848-8E32CB-2815E3/budgets/10829a81-6645-40ab-9386-9db0a8d211c3` ("signalspec-prod monthly budget", 10 USD/month, thresholds 50/90/100% + 100% forecast), created via `gcloud` (not Terraform; the CI deployer SA has no billing role).
 
 ### Decision that deviates from the plan
@@ -34,13 +36,16 @@ The plan asked for HTTP/2 (`--use-http2`). Cloud Run's flag makes it speak clear
 
 ## Not done / next steps
 
-1. **Path B (public repo indexing)** needs `GITHUB_PUBLIC_PAT` in Secret Manager (added to `active_optional_secrets` in `infra/terraform/terraform.tfvars` and pushed to `main`) and a user BYOK key.
-2. **Path C (private repos)** needs a GitHub App (Contents + Metadata read-only, OAuth during install, expiring tokens, callback `https://<service>.run.app/api/auth/github/callback`) → secrets `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, added to `active_optional_secrets` + `github_app_slug` in `infra/terraform/terraform.tfvars`, plus the `NEXT_PUBLIC_GITHUB_APP_SLUG` GitHub repo variable; push to `main` so `terraform.yml` mounts the secrets and `deploy.yml` rebuilds (`./deploy.sh` remains a manual fallback).
+1. Path B (public repos) and Path C (GitHub App sign-in, private repos) are configured in production; verify by signing in and adding repos (grant access via "Manage GitHub access" if the repo list is empty).
+2. Firestore read-modify-write helpers now run in transactions; in-flight streams stop with `PROJECT_DELETED` if their project is deleted.
 3. Optional: `DEMO_FALLBACK_GEMINI_KEY` + `DEMO_PASSCODE` for keyless reviewers (max 6 secrets total to stay free).
-4. Live (non-demo) LLM pipelines (`/api/repos/index`, `/api/signals/run`, `/api/clusters/[id]/solve`) are covered by unit tests with mocked providers; they have **not** been exercised end-to-end against real GitHub/LLM APIs.
-5. Landing page hero & header were updated for GitHub sign-in + demo project entry, while the full landing redesign pass (redesign spec §5.4) and visual QA in a real browser (redesign spec §5.1 step 12) remain to do.
-6. Deferred from multi-repo projects UI ([`PROJECTS_UI_UX.md`](PROJECTS_UI_UX.md)): feedback-bytes gauge in `FeedbackIngestionPanel`, multi-repo graph switching in `EvidenceDrawer` (currently uses the primary `repoGraph` only), focus return to the triggering list row after closing dialogs, fork/archived pills in the repo picker, and server-side `/projects` redirect before client hydration.
-7. Future (deliberately disabled in UI): Cursor Cloud Agents, GitHub `@claude`/`@copilot` trigger, Linear Agent connectors; real payment processing (only the mock Vertex checkout exists).
+4. Live (non-demo) LLM pipelines (`/api/repos/index`, `/api/signals/run`, `/api/clusters/[id]/solve`, `/api/projects/[id]/rebuild`, `/api/internal/ingest-tick`) are covered by unit tests with mocked providers; they have **not** been exercised end-to-end against real GitHub, Cloud Scheduler, or LLM APIs.
+5. Pre-apply IAM grant needed for Terraform: grant `roles/cloudscheduler.admin` to `github-deployer@signalspec-prod.iam.gserviceaccount.com` before the first `terraform apply` provisions `signalspec-ingest-tick`.
+6. Rotating `SESSION_ENCRYPTION_KEY` invalidates existing account-saved BYOK keys (which are encrypted via HKDF-derived keys from it; users see `KEY_INVALID` / decryption error and must re-save).
+7. Deferred UI items from [`BACKGROUND_INGESTION_UI.md`](BACKGROUND_INGESTION_UI.md): `PUT /api/account/llm-key` validates key format without a live provider test call; saved-key delete confirmation omits the `{n} projects` count (`projectsUsingKey`).
+8. Landing page hero & header were updated for GitHub sign-in + demo project entry, while the full landing redesign pass (redesign spec §5.4) and visual QA in a real browser (redesign spec §5.1 step 12) remain to do.
+9. Multi-repo UI follow-ups: `Esc` does not navigate from an issue back to the list (spec only uses it for overlays); repo chips show the repo spelling from the module path rather than the canonical name.
+10. Future (deliberately disabled in UI): Cursor Cloud Agents, GitHub `@claude`/`@copilot` trigger, Linear Agent connectors; real payment processing (only the mock Vertex checkout exists).
 
 ## Gotchas
 
