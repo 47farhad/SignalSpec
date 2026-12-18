@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { Eye, EyeOff, Info, Lock } from 'lucide-react';
+import { ChevronRight, Eye, EyeOff, Info, Lock } from 'lucide-react';
 import type { LLMProviderId } from '@/types/signalspec';
 import { DEFAULT_PROVIDER_MODELS } from '@/lib/constants';
 import { Button, Input, ModalShell, SegmentedControl } from '@/components/ui';
@@ -36,6 +36,8 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
   const [reveal, setReveal] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const entitlement = useVertexEntitlement();
+  // Advanced settings start open when any of them already has a value; never re-forced after the user toggles.
+  const [advancedOpen] = useState(() => Boolean(settings?.modelFast || settings?.modelDeep || settings?.demoPasscode));
 
   const isVertex = provider === 'vertex';
   const models = DEFAULT_PROVIDER_MODELS[provider];
@@ -67,6 +69,7 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
   }
 
   const shownError = keyError ?? submitError;
+  const labelClass = 'text-meta font-medium text-fg';
 
   return (
     <ModalShell
@@ -74,13 +77,13 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       size="md"
       title="Bring your own key"
-      description="Powers indexing, extraction and solving. Your key is attached to each request and never stored server-side. Vertex AI is a paid option (test mode)."
+      description="Powers indexing, extraction and solving. Sent with each request, never stored on our servers."
       footer={
         <>
           <Button variant="danger" size="sm" className="mr-auto" onClick={onClear} disabled={!settings}>
             Clear Session Key
           </Button>
-          <Button variant="secondary" size="sm" onClick={onClose}>
+          <Button variant="ghost" size="sm" onClick={onClose}>
             Cancel
           </Button>
           <Button type="submit" form="byok-settings-form" variant="primary" size="sm" disabled={!canSave}>
@@ -91,7 +94,7 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
     >
       <form id="byok-settings-form" className="flex flex-col gap-5" onSubmit={onSubmit} noValidate>
         <fieldset className="flex flex-col gap-2">
-          <legend className="mb-2 text-xs font-medium text-fg-muted">Provider</legend>
+          <legend className={`mb-2 ${labelClass}`}>Provider</legend>
           <SegmentedControl
             aria-label="LLM provider"
             fullWidth
@@ -99,9 +102,10 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
             onChange={changeProvider}
             options={PROVIDER_ORDER.map((id) => ({ value: id, label: DEFAULT_PROVIDER_MODELS[id].label }))}
           />
-          <p className="font-mono text-2xs text-fg-subtle">
-            fast <span className="text-fg-muted">{models.fast}</span> · deep{' '}
-            <span className="text-fg-muted">{models.deep}</span>
+          <p className="text-meta text-fg-subtle">
+            Fast · <span className="font-mono text-fg-muted">{models.fast}</span>
+            <span className="ml-4">Deep · </span>
+            <span className="font-mono text-fg-muted">{models.deep}</span>
           </p>
         </fieldset>
 
@@ -109,7 +113,7 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
           <MockCheckoutPanel entitlement={entitlement} />
         ) : (
           <div className="flex flex-col gap-2">
-            <label htmlFor="byok-api-key" className="text-xs font-medium text-fg-muted">
+            <label htmlFor="byok-api-key" className={labelClass}>
               API key
             </label>
             <div className="relative">
@@ -139,77 +143,85 @@ function BYOKSettingsForm({ onClose }: { onClose: () => void }) {
                 {reveal ? <EyeOff className="size-3.5" aria-hidden="true" /> : <Eye className="size-3.5" aria-hidden="true" />}
               </button>
             </div>
-            <p id="byok-key-feedback" role={shownError ? 'alert' : undefined} className="min-h-4 text-xs text-rose-300">
+            <p id="byok-key-feedback" role={shownError ? 'alert' : undefined} className="min-h-4 text-meta text-danger">
               {shownError}
             </p>
           </div>
         )}
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="flex flex-col gap-2">
-            <label htmlFor="byok-model-fast" className="text-xs font-medium text-fg-muted">
-              Fast model <span className="text-fg-subtle">(optional)</span>
-            </label>
-            <Input
-              id="byok-model-fast"
-              mono
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={models.fast}
-              value={modelFast}
-              onChange={(event) => setModelFast(event.target.value)}
-            />
+        <details open={advancedOpen} className="group/adv">
+          <summary className="focus-ring inline-flex cursor-pointer list-none items-center gap-1 rounded text-meta font-medium text-fg-muted transition-colors hover:text-fg">
+            <ChevronRight className="size-3.5 transition-transform group-open/adv:rotate-90" aria-hidden="true" />
+            {isVertex ? 'Advanced: models' : 'Advanced: models & reviewer passcode'}
+          </summary>
+          <div className="mt-3 flex flex-col gap-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-2">
+                <label htmlFor="byok-model-fast" className={labelClass}>
+                  Fast model <span className="font-normal text-fg-subtle">(optional)</span>
+                </label>
+                <Input
+                  id="byok-model-fast"
+                  mono
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={models.fast}
+                  value={modelFast}
+                  onChange={(event) => setModelFast(event.target.value)}
+                />
+              </div>
+              <div className="flex flex-col gap-2">
+                <label htmlFor="byok-model-deep" className={labelClass}>
+                  Deep model <span className="font-normal text-fg-subtle">(optional)</span>
+                </label>
+                <Input
+                  id="byok-model-deep"
+                  mono
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={models.deep}
+                  value={modelDeep}
+                  onChange={(event) => setModelDeep(event.target.value)}
+                />
+              </div>
+            </div>
+
+            {!isVertex && (
+              <div className="flex flex-col gap-2">
+                <label htmlFor="byok-passcode" className={labelClass}>
+                  Reviewer demo passcode <span className="font-normal text-fg-subtle">(optional)</span>
+                </label>
+                <Input
+                  id="byok-passcode"
+                  mono
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="Unlocks the rate-limited fallback key"
+                  value={passcode}
+                  onChange={(event) => setPasscode(event.target.value)}
+                />
+              </div>
+            )}
           </div>
-          <div className="flex flex-col gap-2">
-            <label htmlFor="byok-model-deep" className="text-xs font-medium text-fg-muted">
-              Deep model <span className="text-fg-subtle">(optional)</span>
-            </label>
-            <Input
-              id="byok-model-deep"
-              mono
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={models.deep}
-              value={modelDeep}
-              onChange={(event) => setModelDeep(event.target.value)}
-            />
-          </div>
-        </div>
+        </details>
 
         {!isVertex && (
-          <>
-            <div className="flex flex-col gap-2">
-              <label htmlFor="byok-passcode" className="text-xs font-medium text-fg-muted">
-                Reviewer demo passcode <span className="text-fg-subtle">(optional)</span>
-              </label>
-              <Input
-                id="byok-passcode"
-                mono
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="Unlocks the rate-limited fallback key"
-                value={passcode}
-                onChange={(event) => setPasscode(event.target.value)}
-              />
-            </div>
-
-            <div role="note" className="flex gap-2.5 rounded-lg border border-sky-400/20 bg-sky-400/[0.06] p-3">
-              <Info className="mt-0.5 size-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-              <p className="text-xs leading-relaxed text-fg-muted">
-                <span className="font-medium text-fg">Claude Code / Max.</span> SignalSpec never asks for, stores, or proxies{' '}
-                <code className="font-mono text-fg">claude.ai</code> consumer OAuth session tokens (
-                <code className="font-mono text-fg">CLAUDE_CODE_OAUTH_TOKEN</code>). Claude Max / Team subscribers can use
-                Anthropic Console API key credits here, while Stage 5 hands off directly to your local{' '}
-                <code className="font-mono text-fg">claude</code> CLI.
-              </p>
-            </div>
-          </>
+          <div role="note" className="flex gap-2.5 rounded-xl bg-surface-sunken p-3">
+            <Info className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" aria-hidden="true" />
+            <p className="text-meta text-fg-muted">
+              <span className="font-medium text-fg">Claude Code / Max.</span> SignalSpec never asks for, stores, or proxies{' '}
+              <code className="font-mono text-fg">claude.ai</code> consumer OAuth session tokens (
+              <code className="font-mono text-fg">CLAUDE_CODE_OAUTH_TOKEN</code>). Claude Max / Team subscribers can use
+              Anthropic Console API key credits here, while Stage 5 hands off directly to your local{' '}
+              <code className="font-mono text-fg">claude</code> CLI.
+            </p>
+          </div>
         )}
 
-        <p className="flex items-center gap-2 font-mono text-2xs text-fg-subtle">
+        <p className="flex items-center gap-2 text-meta text-fg-subtle">
           <Lock className="size-3 shrink-0" aria-hidden="true" />
-          Stored strictly in browser sessionStorage • Sent statelessly per request • Never persisted or logged
+          Stored in this browser tab&apos;s sessionStorage only · never persisted or logged
         </p>
       </form>
     </ModalShell>

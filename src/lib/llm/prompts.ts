@@ -306,12 +306,27 @@ export type Stage1QuoteRepairOutput = z.infer<
   typeof Stage1QuoteRepairOutputSchema
 >;
 
-function summarizeRepoGraphForSignals(repoGraph: RepoGraph): string {
+/**
+ * Shared token ceiling for Stage 1–2 project-level repository context, split
+ * fairly across all indexed repositories in a project (max-min allocation).
+ */
+export const STAGE_1_2_REPO_CONTEXT_TOKEN_BUDGET = 12_000;
+
+/** Total manifest sample paths included in Stage 2 clustering prompts, split fairly across repos. */
+export const STAGE_2_MANIFEST_SAMPLE_LIMIT = 200;
+
+function summarizeRepoGraphForSignals(
+  repoGraph: RepoGraph,
+  qualifyPaths = false,
+): string {
+  const repo = repoGraph.repoFullName;
+  const fmtPath = (p: string) => (qualifyPaths ? `${repo}:${p}` : p);
+
   const modules = repoGraph.moduleMap
-    .map(
-      (m) =>
-        `- ${m.id} (${m.layer}): ${m.responsibility} | paths: ${m.paths.slice(0, 5).join(", ")}`,
-    )
+    .map((m) => {
+      const repoTag = qualifyPaths ? ` [repo: ${repo}]` : "";
+      return `- ${m.id} (${m.layer})${repoTag}: ${m.responsibility} | paths: ${m.paths.slice(0, 5).map(fmtPath).join(", ")}`;
+    })
     .join("\n");
 
   const capabilities = repoGraph.productCapabilityMap.currentCapabilities
@@ -322,8 +337,15 @@ function summarizeRepoGraphForSignals(repoGraph: RepoGraph): string {
     .map((nc) => `- ${nc}`)
     .join("\n");
 
+  const headerLines = qualifyPaths
+    ? [
+        `### Repository: ${repo}`,
+        `Product: ${repo} — ${repoGraph.productCapabilityMap.productSummary}`,
+      ]
+    : [`Product: ${repo} — ${repoGraph.productCapabilityMap.productSummary}`];
+
   return [
-    `Product: ${repoGraph.repoFullName} — ${repoGraph.productCapabilityMap.productSummary}`,
+    ...headerLines,
     "Modules:",
     modules || "- (none)",
     "Current Capabilities:",
@@ -333,14 +355,141 @@ function summarizeRepoGraphForSignals(repoGraph: RepoGraph): string {
   ].join("\n");
 }
 
+function allocateFairBudgets(sizes: number[], totalBudget: number): number[] {
+  const n = sizes.length;
+  if (n === 0) return [];
+  const indexed = sizes
+    .map((size, idx) => ({ size: Math.max(0, size), idx }))
+    .sort((a, b) => a.size - b.size || a.idx - b.idx);
+
+  const allocations = new Array<number>(n).fill(0);
+  let remaining = Math.max(0, totalBudget);
+
+  for (let i = 0; i < n; i++) {
+    const remainingCount = n - i;
+    const fairShare = Math.floor(remaining / remainingCount);
+    const give = Math.min(indexed[i].size, fairShare);
+    allocations[indexed[i].idx] = give;
+    remaining -= give;
+  }
+
+  return allocations;
+}
+
+function truncateTextToTokenBudget(text: string, maxTokens: number): string {
+  if (maxTokens <= 0) return "";
+  if (estimateTokens(text) <= maxTokens) return text;
+
+  const suffix = "\n... (truncated to fit per-repo token budget)";
+  const maxBytes = Math.max(0, Math.floor(maxTokens * 3.8));
+  const suffixBytes = Buffer.byteLength(suffix, "utf8");
+  if (maxBytes <= suffixBytes) {
+    return Buffer.from(text, "utf8").subarray(0, maxBytes).toString("utf8");
+  }
+
+  const targetBytes = maxBytes - suffixBytes;
+  const lines = text.split("\n");
+  const kept: string[] = [];
+  let usedBytes = 0;
+
+  for (const line of lines) {
+    const sepBytes = kept.length > 0 ? 1 : 0;
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    if (usedBytes + sepBytes + lineBytes > targetBytes) {
+      if (kept.length === 0) {
+        kept.push(
+          Buffer.from(line, "utf8").subarray(0, targetBytes).toString("utf8"),
+        );
+      }
+      break;
+    }
+    kept.push(line);
+    usedBytes += sepBytes + lineBytes;
+  }
+
+  return `${kept.join("\n")}${suffix}`;
+}
+
+/**
+ * Builds a fairly token-budgeted summary covering all indexed repositories of a project.
+ * For a single non-qualified repository, returns the exact legacy summary unchanged.
+ */
+export function summarizeProjectRepoGraphsForSignals(
+  repoGraphs: RepoGraph[],
+  options: { qualifyPaths?: boolean; maxTokens?: number } = {},
+): string {
+  const qualifyPaths = options.qualifyPaths ?? repoGraphs.length > 1;
+  if (repoGraphs.length === 1 && !qualifyPaths) {
+    return summarizeRepoGraphForSignals(repoGraphs[0], false);
+  }
+
+  const maxTokens = options.maxTokens ?? STAGE_1_2_REPO_CONTEXT_TOKEN_BUDGET;
+  const rawSections = repoGraphs.map((g) =>
+    summarizeRepoGraphForSignals(g, qualifyPaths),
+  );
+  const rawTokens = rawSections.map((s) => estimateTokens(s));
+  const totalRaw = rawTokens.reduce((sum, t) => sum + t, 0);
+
+  if (totalRaw <= maxTokens) {
+    return rawSections.join("\n\n");
+  }
+
+  const separatorOverhead = Math.max(0, repoGraphs.length - 1) * 2;
+  const allocations = allocateFairBudgets(
+    rawTokens,
+    Math.max(repoGraphs.length, maxTokens - separatorOverhead),
+  );
+
+  return rawSections
+    .map((section, idx) => truncateTextToTokenBudget(section, allocations[idx]))
+    .join("\n\n");
+}
+
+function buildStage2ManifestSample(
+  repoGraphs: RepoGraph[],
+  qualifyPaths: boolean,
+  totalLimit: number = STAGE_2_MANIFEST_SAMPLE_LIMIT,
+): string {
+  if (repoGraphs.length === 1 && !qualifyPaths) {
+    return repoGraphs[0].canonicalManifest.slice(0, totalLimit).join("\n");
+  }
+
+  const allocations = allocateFairBudgets(
+    repoGraphs.map((g) => g.canonicalManifest.length),
+    totalLimit,
+  );
+
+  const lines: string[] = [];
+  for (let i = 0; i < repoGraphs.length; i++) {
+    const g = repoGraphs[i];
+    const cap = allocations[i];
+    for (const p of g.canonicalManifest.slice(0, cap)) {
+      lines.push(qualifyPaths ? `${g.repoFullName}:${p}` : p);
+    }
+  }
+  return lines.join("\n");
+}
+
 export function buildStage1ExtractionPrompt(params: {
   scrubbedBuffer: string;
   repoGraph: RepoGraph;
+  repoGraphs?: RepoGraph[];
+  qualifyPaths?: boolean;
 }): BuiltPrompt {
+  const graphs =
+    params.repoGraphs && params.repoGraphs.length > 0
+      ? params.repoGraphs
+      : [params.repoGraph];
+  const isMultiRepo = graphs.length > 1 || Boolean(params.qualifyPaths);
+
   const feedbackFence = createUntrustedXmlFence(
     "customer_feedback",
     params.scrubbedBuffer,
   );
+
+  const moduleMappingRule = isMultiRepo
+    ? "4. Populate `mappedModules` with exact repository-qualified paths in `owner/repo:path/to/file` format (e.g. `acme/api:src/routes/billing.ts`) from the project repository map below."
+    : "4. Populate `mappedModules` with exact file paths from the repository module map/manifest most relevant to the signal.";
 
   const system = [
     "You are SignalSpec's Stage 1 Verbatim Evidence Extractor (temperature 0.0).",
@@ -349,14 +498,18 @@ export function buildStage1ExtractionPrompt(params: {
     "1. Each `verbatimQuote` MUST be an EXACT, character-for-character contiguous substring copied from inside the fenced customer feedback. NEVER paraphrase, fix typos, summarize, or insert '...' ellipses.",
     "2. Do NOT compute character offsets (a deterministic verifier computes them).",
     "3. Classify each signal's `type` (churn_risk | blocker | workflow_friction | feature_request), `sentiment` (frustrated | blocked | churn_risk | neutral), `segment` (enterprise | default), `sourceLabel` (e.g. GitHub Issue, Intercom, Discord, Email), `authorId` (string or null if absent), and `capabilityRelation` (bug_in_existing_flow | missing_capability | user_misunderstanding) against the product capability map.",
-    "4. Populate `mappedModules` with exact file paths from the repository module map/manifest most relevant to the signal.",
+    moduleMappingRule,
     "5. Preserve redacted placeholders (e.g. [REDACTED_API_KEY]) verbatim if they appear inside a quote.",
     feedbackFence.securityDirective,
   ].join("\n");
 
+  const contextHeader = isMultiRepo
+    ? `PROJECT REPOSITORY CONTEXT (${graphs.length} indexed ${graphs.length === 1 ? "repository" : "repositories"}):`
+    : "REPOSITORY CONTEXT:";
+
   const prompt = [
-    "REPOSITORY CONTEXT:",
-    summarizeRepoGraphForSignals(params.repoGraph),
+    contextHeader,
+    summarizeProjectRepoGraphsForSignals(graphs, { qualifyPaths: isMultiRepo }),
     "",
     "CUSTOMER FEEDBACK BUFFER (copy verbatimQuote substrings EXACTLY from here):",
     feedbackFence.fencedBlock,
@@ -428,7 +581,15 @@ export type Stage2ClustersOutput = z.infer<typeof Stage2ClustersOutputSchema>;
 export function buildStage2ClusteringPrompt(params: {
   signals: SignalUnit[];
   repoGraph: RepoGraph;
+  repoGraphs?: RepoGraph[];
+  qualifyPaths?: boolean;
 }): BuiltPrompt {
+  const graphs =
+    params.repoGraphs && params.repoGraphs.length > 0
+      ? params.repoGraphs
+      : [params.repoGraph];
+  const isMultiRepo = graphs.length > 1 || Boolean(params.qualifyPaths);
+
   const serializedSignals = params.signals
     .map((s) =>
       JSON.stringify({
@@ -450,24 +611,32 @@ export function buildStage2ClusteringPrompt(params: {
     serializedSignals,
   );
 
+  const moduleMappingRule = isMultiRepo
+    ? "3. This project spans multiple repositories. Populate `mappedModules` strictly with real repository-qualified paths in `owner/repo:path/to/file` format from CANONICAL_MANIFEST / moduleMap (e.g. `acme/api:src/routes/billing.ts`)."
+    : "3. Populate `mappedModules` strictly with real repository file paths from CANONICAL_MANIFEST / moduleMap.";
+
   const system = [
     "You are SignalSpec's Stage 2 Opportunity Clustering & Contradiction Analyst.",
     "Group verified customer signals into cohesive OpportunityClusters (`CL-01`, `CL-02`, ...).",
     "RULES:",
     "1. Every verified active signal ID should be assigned to the single best-matching cluster. Only cite signal IDs that exist in the fenced signal list.",
     "2. Use lowercase kebab-case `slug` values matching /^[a-z0-9][a-z0-9-]{0,62}$/ (used for `.claude/specs/<slug>.md`).",
-    "3. Populate `mappedModules` strictly with real repository file paths from CANONICAL_MANIFEST / moduleMap.",
+    moduleMappingRule,
     "4. EXPLICIT CONTRADICTION DETECTION: If signals within the same cluster express opposing product or engineering requirements (e.g. instant self-serve vs. strict enterprise admin gating), NEVER average them away — populate `contradiction` with `summary`, `sideALabel`, `sideASignalIds`, `sideBLabel`, `sideBSignalIds`. Otherwise set `contradiction` to `null`.",
     "5. Do NOT compute priority scores or effort scores (handled deterministically by SignalSpec).",
     signalsFence.securityDirective,
   ].join("\n");
 
+  const mapHeader = isMultiRepo
+    ? `PROJECT REPOSITORY MAP (${graphs.length} indexed ${graphs.length === 1 ? "repository" : "repositories"}):`
+    : "REPOSITORY MAP:";
+
   const prompt = [
-    "REPOSITORY MAP:",
-    summarizeRepoGraphForSignals(params.repoGraph),
+    mapHeader,
+    summarizeProjectRepoGraphsForSignals(graphs, { qualifyPaths: isMultiRepo }),
     "",
     "CANONICAL MANIFEST SAMPLE (prefer exact paths from here):",
-    params.repoGraph.canonicalManifest.slice(0, 200).join("\n"),
+    buildStage2ManifestSample(graphs, isMultiRepo),
     "",
     "VERIFIED CUSTOMER SIGNALS:",
     signalsFence.fencedBlock,
@@ -481,6 +650,7 @@ export function buildStage2ClusteringPrompt(params: {
 // ============================================================================
 
 export const Stage4ImpactedFileSchema = z.object({
+  repoFullName: z.string().min(1).optional(),
   path: z.string().min(1),
   isNewFile: z.boolean(),
   changeType: ImpactedFileChangeTypeSchema,
@@ -574,16 +744,35 @@ export function buildStage4SolvePrompt(params: {
   cluster: OpportunityCluster;
   clusterSignals: SignalUnit[];
   repoGraph: RepoGraph;
+  repoGraphs?: RepoGraph[];
+  qualifyPaths?: boolean;
   rawFiles: RepoFileContent[];
+  rawFilesByRepo?: Array<{ repoFullName: string; file: RepoFileContent }>;
 }): BuiltPrompt {
-  const rawCodePayload = params.rawFiles
-    .map((file) => {
-      const truncNote = file.truncated
-        ? ` [TRUNCATED at ${file.byteSize} bytes]`
-        : "";
-      return `=== SOURCE FILE: ${file.path}${truncNote} ===\n${file.content}`;
-    })
-    .join("\n\n");
+  const graphs =
+    params.repoGraphs && params.repoGraphs.length > 0
+      ? params.repoGraphs
+      : [params.repoGraph];
+  const isMultiRepo = graphs.length > 1 || Boolean(params.qualifyPaths);
+
+  const rawCodePayload =
+    isMultiRepo && params.rawFilesByRepo
+      ? params.rawFilesByRepo
+          .map(({ repoFullName, file }) => {
+            const truncNote = file.truncated
+              ? ` [TRUNCATED at ${file.byteSize} bytes]`
+              : "";
+            return `=== SOURCE FILE: ${repoFullName}:${file.path}${truncNote} ===\n${file.content}`;
+          })
+          .join("\n\n")
+      : params.rawFiles
+          .map((file) => {
+            const truncNote = file.truncated
+              ? ` [TRUNCATED at ${file.byteSize} bytes]`
+              : "";
+            return `=== SOURCE FILE: ${file.path}${truncNote} ===\n${file.content}`;
+          })
+          .join("\n\n");
 
   const quotesPayload = params.clusterSignals
     .map(
@@ -601,11 +790,15 @@ export function buildStage4SolvePrompt(params: {
     quotesPayload || "(no signals)",
   );
 
+  const pathGroundingRule = isMultiRepo
+    ? "1. This project spans multiple repositories. For EVERY `impactedFiles` item, set `repoFullName` to the exact `owner/repo` identifier and `path` to a repository-relative path (without the `owner/repo:` prefix). Where `isNewFile: false`, `repoFullName` + `path` MUST match an EXACT entry in that repository's CANONICAL_MANIFEST. Set `isNewFile: true` ONLY for genuinely new files (e.g. a new migration or new helper)."
+    : "1. Every `impactedFiles[].path` where `isNewFile: false` MUST match an EXACT path from CANONICAL_MANIFEST. Set `isNewFile: true` ONLY for genuinely new files (e.g. a new migration or new helper).";
+
   const system = [
     "You are SignalSpec's Stage 4 Principal Staff Engineer & Spec Architect.",
     "Propose 2 to 3 concrete, codebase-grounded engineering solution options (A = tactical_patch, B = architectural_fix, optional C = config_ux_guardrail), binary pre-baked Decision Gates (DG-01..), and a BaseSpecDraft.",
     "STRICT GROUNDING RULES:",
-    "1. Every `impactedFiles[].path` where `isNewFile: false` MUST match an EXACT path from CANONICAL_MANIFEST. Set `isNewFile: true` ONLY for genuinely new files (e.g. a new migration or new helper).",
+    pathGroundingRule,
     "2. Cite exact symbol/function/component names observed in the provided source files inside `impactedFiles[].symbols` and `architectureNotes`.",
     "3. Reference customer signal IDs inline as `[S-01]`, `[S-02]` inside `baseSpecDraft.problemStatement`, `resolvedSignalIds`, `deferredSignalIds`, and `decisionGates[].relatedSignalIds`.",
     "4. If the cluster has a contradiction, design at least one Decision Gate (`DG-01`) directly resolving the opposing requirements with concrete A/B patches (`nonGoalsToAdd`, `acceptanceCriteriaToAdd`, `contractClause`).",
@@ -623,6 +816,31 @@ export function buildStage4SolvePrompt(params: {
       ].join("\n")
     : "Contradiction: None detected.";
 
+  const guardrailsSection = isMultiRepo
+    ? graphs
+        .map(
+          (g) =>
+            `### ${g.repoFullName}\n${g.architecturalGuardrails.map((item) => `- ${item}`).join("\n") || "- (none)"}`,
+        )
+        .join("\n\n")
+    : params.repoGraph.architecturalGuardrails.map((g) => `- ${g}`).join("\n") ||
+      "- (none)";
+
+  const dataModelSection = isMultiRepo
+    ? graphs
+        .map((g) => `### ${g.repoFullName}\n${g.dataModelSummary}`)
+        .join("\n\n")
+    : params.repoGraph.dataModelSummary;
+
+  const manifestSection = isMultiRepo
+    ? graphs
+        .map(
+          (g) =>
+            `### ${g.repoFullName}\n${g.canonicalManifest.map((p) => `${g.repoFullName}:${p}`).join("\n")}`,
+        )
+        .join("\n\n")
+    : params.repoGraph.canonicalManifest.join("\n");
+
   const prompt = [
     `CLUSTER: ${params.cluster.id} — ${params.cluster.title} (slug: ${params.cluster.slug})`,
     `Summary: ${params.cluster.summary}`,
@@ -631,13 +849,14 @@ export function buildStage4SolvePrompt(params: {
     contradictionNote,
     "",
     "ARCHITECTURAL GUARDRAILS:",
-    params.repoGraph.architecturalGuardrails.map((g) => `- ${g}`).join("\n") ||
-      "- (none)",
+    guardrailsSection,
     "",
-    `DATA MODEL SUMMARY: ${params.repoGraph.dataModelSummary}`,
+    isMultiRepo
+      ? `DATA MODEL SUMMARIES:\n${dataModelSection}`
+      : `DATA MODEL SUMMARY: ${dataModelSection}`,
     "",
     "CANONICAL MANIFEST (exact valid existing file paths):",
-    params.repoGraph.canonicalManifest.join("\n"),
+    manifestSection,
     "",
     "CUSTOMER EVIDENCE SIGNALS:",
     quotesFence.fencedBlock,

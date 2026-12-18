@@ -28,6 +28,7 @@ import type {
   SignalUnit,
   StrategyLens,
 } from "../../types/signalspec";
+import { parseRepoPath } from "./repoPaths";
 
 // ============================================================================
 // 1. Signal Override Overlay
@@ -70,7 +71,8 @@ function roundTo(value: number, decimals: number): number {
 }
 
 function matchesAnyPattern(path: string, patterns: readonly RegExp[]): boolean {
-  return patterns.some((rx) => rx.test(path));
+  const relativePath = parseRepoPath(path).path;
+  return patterns.some((rx) => rx.test(relativePath));
 }
 
 function computeEffortFromPaths(
@@ -166,7 +168,9 @@ export function computeVerifiedEffort(params: {
     verifiedOnly.length > 0 ? verifiedOnly : params.impactedFiles;
 
   return computeEffortFromPaths(
-    activeFiles.map((f) => f.path),
+    activeFiles.map((f) =>
+      f.repoFullName?.trim() ? `${f.repoFullName.trim()}:${f.path}` : f.path,
+    ),
     "verified",
     {
       forceSchemaOrDb: params.requiresMigration,

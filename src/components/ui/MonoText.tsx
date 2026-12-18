@@ -7,9 +7,9 @@ const TONES: Record<MonoTone, string> = {
   default: 'text-fg',
   muted: 'text-fg-muted',
   subtle: 'text-fg-subtle',
-  success: 'text-emerald-400',
-  warning: 'text-amber-400',
-  info: 'text-sky-400',
+  success: 'text-success',
+  warning: 'text-warning',
+  info: 'text-info',
 };
 
 export interface MonoTextProps extends ComponentPropsWithoutRef<'span'> {

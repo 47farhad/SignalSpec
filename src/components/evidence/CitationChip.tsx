@@ -5,11 +5,12 @@ import type { SignalType, SignalUnit } from '@/types/signalspec';
 import { getEffectiveSignal } from '@/lib/engine';
 import { Badge, MonoText, cn } from '@/components/ui';
 
-const TYPE_STYLES: Record<SignalType, string> = {
-  churn_risk: 'border-rose-400/25 bg-rose-400/10 text-rose-300 hover:bg-rose-400/20',
-  blocker: 'border-amber-400/25 bg-amber-400/10 text-amber-300 hover:bg-amber-400/20',
-  workflow_friction: 'border-line bg-surface-raised text-fg-muted hover:border-line-strong hover:text-fg',
-  feature_request: 'border-sky-400/25 bg-sky-400/10 text-sky-300 hover:bg-sky-400/20',
+/** Signal-type dots (non-text marks, 3:1 rule): churn → danger, blocker → warning, friction → faint, request → info. */
+const TYPE_DOTS: Record<SignalType, string> = {
+  churn_risk: 'bg-danger-solid',
+  blocker: 'bg-warning-solid',
+  workflow_friction: 'bg-fg-faint',
+  feature_request: 'bg-info-solid',
 };
 
 const TYPE_LABELS: Record<SignalType, string> = {
@@ -37,7 +38,7 @@ export function CitationChip({ signalId, signal, onSelect, className }: Citation
   if (!signal) {
     return (
       <span
-        className={cn('inline-flex items-center rounded border border-dashed border-line px-1 font-mono text-2xs tabular-nums text-fg-subtle', className)}
+        className={cn('inline-flex h-[18px] items-center rounded-md border border-dashed border-line px-1.5 font-mono text-2xs tabular-nums text-fg-subtle', className)}
         title="Signal not found in this run"
       >
         {label}
@@ -71,42 +72,50 @@ export function CitationChip({ signalId, signal, onSelect, className }: Citation
           onSelect?.(signalId);
         }}
         className={cn(
-          'focus-ring inline-flex items-center rounded border px-1 font-mono text-2xs tabular-nums transition-colors',
-          TYPE_STYLES[effective.type],
-          !effective.verified && 'border-dashed',
+          'focus-ring inline-flex h-[18px] items-center gap-1 rounded-md px-1.5 align-baseline font-mono text-2xs tabular-nums transition-colors',
+          effective.verified
+            ? 'bg-info-bg/70 text-info ring-1 ring-inset ring-info-line/60 hover:bg-info-bg'
+            : 'border border-dashed border-warning-line bg-warning-bg/60 text-warning',
           className,
         )}
       >
+        <span aria-hidden="true" className={cn('size-[5px] shrink-0 rounded-full', TYPE_DOTS[effective.type])} />
         {label}
       </button>
 
       {open && (
-        <span id={popoverId} role="tooltip" className="absolute bottom-full left-1/2 z-40 w-72 -translate-x-1/2 pb-1.5">
-          <span className="block rounded-lg border border-line-strong bg-surface p-3 text-left shadow-overlay">
+        <span id={popoverId} role="tooltip" className="absolute bottom-full left-1/2 z-40 w-80 -translate-x-1/2 pb-2">
+          <span className="relative block rounded-xl bg-surface p-4 text-left font-sans shadow-overlay">
+            <span
+              aria-hidden="true"
+              className="absolute -bottom-[3px] left-1/2 size-1.5 -translate-x-1/2 rotate-45 bg-surface shadow-overlay"
+            />
             <span className="flex flex-wrap items-center gap-1.5">
-              <Badge tone="neutral">{TYPE_LABELS[effective.type]}</Badge>
+              <Badge tone="neutral">
+                <span aria-hidden="true" className={cn('size-[5px] rounded-full', TYPE_DOTS[effective.type])} />
+                {TYPE_LABELS[effective.type]}
+              </Badge>
               {effective.segment === 'enterprise' && <Badge tone="neutral">Enterprise</Badge>}
               <MonoText tone="subtle" className="ml-auto">
                 {signal.id}
               </MonoText>
             </span>
-            <span className="mt-2 block text-[13px] leading-relaxed text-fg">“{signal.verbatimQuote}”</span>
-            <span className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-fg-subtle">
+            <span className="quote mt-2 block italic">“{signal.verbatimQuote}”</span>
+            <span className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-fg-subtle">
               <span>{signal.sourceLabel}</span>
               {signal.authorId && <MonoText tone="subtle">{signal.authorId}</MonoText>}
               <span className="ml-auto inline-flex items-center gap-1.5">
                 {signal.verified ? (
-                  <>
-                    <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-                    <span className="text-emerald-300">Verified</span>
-                  </>
+                  <Badge tone="success" dot>
+                    Verified
+                  </Badge>
                 ) : (
                   <Badge tone="warning">Quarantined</Badge>
                 )}
               </span>
             </span>
             {!signal.verified && signal.quarantineReason && (
-              <span className="mt-1.5 block text-2xs leading-relaxed text-amber-300">{signal.quarantineReason}</span>
+              <span className="mt-1.5 block text-meta text-warning">{signal.quarantineReason}</span>
             )}
           </span>
         </span>

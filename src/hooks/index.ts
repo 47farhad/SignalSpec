@@ -17,3 +17,8 @@ export {
 } from './useSSEStream';
 export { useVertexEntitlement, type VertexCheckoutResult, type UseVertexEntitlementResult } from './useVertexEntitlement';
 export { useWorkspaceState, type UseWorkspaceStateResult } from './useWorkspaceState';
+export {
+  useFeedbackInbox,
+  type LastWebhookStatus,
+  type UseFeedbackInboxResult,
+} from './useFeedbackInbox';

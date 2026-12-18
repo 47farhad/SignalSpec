@@ -5,7 +5,6 @@ import type {
   ClusterMutationAction,
   DecisionChoice,
   HydratedWorkspacePayload,
-  RepoGraph,
   SignalRunDoc,
   SignalUnit,
   SignalUserOverrides,
@@ -20,12 +19,23 @@ import {
   compileInteractiveSpec,
   deduplicateSignals,
   getEffectiveSignal,
+  mergeRepoManifests,
   rankClusters,
 } from '@/lib/engine';
 
 const PERSIST_DEBOUNCE_MS = 350;
 
 type LoadStatus = 'loading' | 'ready' | 'error';
+
+/** A failed project load, keeping the HTTP status so the shell can tell "not found" from "sign in again". */
+class LoadError extends Error {
+  constructor(
+    message: string,
+    readonly httpStatus: number,
+  ) {
+    super(message);
+  }
+}
 
 function mergePatch(a: WorkspaceOverridesPatchRequest, b: WorkspaceOverridesPatchRequest): WorkspaceOverridesPatchRequest {
   const merged: WorkspaceOverridesPatchRequest = { ...a };
@@ -53,36 +63,37 @@ function mergePatch(a: WorkspaceOverridesPatchRequest, b: WorkspaceOverridesPatc
   return merged;
 }
 
-async function fetchWorkspace(workspaceId: string): Promise<HydratedWorkspacePayload> {
-  const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+const toLoadError = (err: unknown, fallback: string) => (err instanceof LoadError ? err : new LoadError(fallback, 0));
+
+async function fetchWorkspace(projectId: string): Promise<HydratedWorkspacePayload> {
+  const res = await fetch(`/api/workspaces/${encodeURIComponent(projectId)}`, {
     cache: 'no-store',
     credentials: 'same-origin',
   });
   const json: unknown = await res.json().catch(() => null);
   if (!res.ok) {
     const message = typeof json === 'object' && json !== null ? (json as { error?: unknown }).error : null;
-    throw new Error(typeof message === 'string' ? message : `Couldn't load workspace (HTTP ${res.status}).`);
+    throw new LoadError(typeof message === 'string' ? message : `Couldn’t load the project (HTTP ${res.status}).`, res.status);
   }
   return json as HydratedWorkspacePayload;
 }
 
 /**
- * Client workspace store: hydrated server payload + optimistic overlays
+ * Client project store: hydrated server payload + optimistic overlays
  * (lens, signal overrides, cluster mutations, spec selections) with every
  * derived value (ranking, E0, compiled spec, Agent Readiness) recomputed
- * instantly through the deterministic engine. `demo` workspaces never persist.
+ * instantly through the deterministic engine. `demo` projects never persist. The selected issue comes from the URL (`issueId`).
  */
-export function useWorkspaceState(workspaceId: string, initialData?: HydratedWorkspacePayload) {
+export function useWorkspaceState(projectId: string, initialData?: HydratedWorkspacePayload, issueId?: string | null) {
   const [data, setData] = useState<HydratedWorkspacePayload | null>(initialData ?? null);
   const [status, setStatus] = useState<LoadStatus>(initialData ? 'ready' : 'loading');
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<LoadError | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
 
   const [activeLens, setLensState] = useState<StrategyLens>(initialData?.workspace.activeLens ?? 'balanced');
   const [signalOverrides, setSignalOverrides] = useState<Record<string, SignalUserOverrides>>({});
   const [clusterMutations, setClusterMutations] = useState<ClusterMutationAction[]>([]);
   const [specSelections, setSpecSelections] = useState<Record<string, SpecSelectionPatch>>({});
-  const [selectedClusterId, setSelectedClusterId] = useState<string | null>(null);
 
   const [isEvidenceDrawerOpen, setEvidenceOpen] = useState(false);
   const [highlightedSignalId, setHighlightedSignalId] = useState<string | null>(null);
@@ -103,26 +114,26 @@ export function useWorkspaceState(workspaceId: string, initialData?: HydratedWor
   useEffect(() => {
     if (hasInitialData) return;
     let live = true;
-    fetchWorkspace(workspaceId)
+    fetchWorkspace(projectId)
       .then((payload) => live && hydrate(payload))
       .catch((err: unknown) => {
         if (!live) return;
-        setLoadError(err instanceof Error ? err.message : 'Couldn’t load workspace.');
+        setLoadError(toLoadError(err, 'Couldn’t load the project.'));
         setStatus('error');
       });
     return () => {
       live = false;
     };
-  }, [workspaceId, hasInitialData, hydrate]);
+  }, [projectId, hasInitialData, hydrate]);
 
   const refreshWorkspace = useCallback(async () => {
     try {
-      hydrate(await fetchWorkspace(workspaceId));
+      hydrate(await fetchWorkspace(projectId));
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Couldn’t refresh workspace.');
+      setLoadError(toLoadError(err, 'Couldn’t refresh the project.'));
       setStatus('error');
     }
-  }, [workspaceId, hydrate]);
+  }, [projectId, hydrate]);
 
   // ---- Debounced persistence (non-demo workspaces only) -------------------
 
@@ -141,7 +152,7 @@ export function useWorkspaceState(workspaceId: string, initialData?: HydratedWor
     pendingRef.current = {};
     if (Object.keys(patch).length === 0 || !persistableRef.current) return;
     try {
-      const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/overrides`, {
+      const res = await fetch(`/api/workspaces/${encodeURIComponent(projectId)}/overrides`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
@@ -156,7 +167,7 @@ export function useWorkspaceState(workspaceId: string, initialData?: HydratedWor
     } catch (err) {
       setSyncError(err instanceof Error ? err.message : 'Couldn’t save changes.');
     }
-  }, [workspaceId]);
+  }, [projectId]);
 
   const queuePersist = useCallback(
     (patch: WorkspaceOverridesPatchRequest) => {
@@ -206,16 +217,15 @@ export function useWorkspaceState(workspaceId: string, initialData?: HydratedWor
     [clusters, dedupResult, activeLens],
   );
 
-  // Latch the top-ranked cluster once; later lens switches never move the selection.
-  if (selectedClusterId === null && rankedClusters.length > 0) {
-    setSelectedClusterId(rankedClusters[0].clusterId);
-  }
-
-  const selectedCluster = useMemo(
-    () => clusters.find((c) => c.id === selectedClusterId) ?? clusters.find((c) => c.id === rankedClusters[0]?.clusterId) ?? null,
-    [clusters, rankedClusters, selectedClusterId],
-  );
+  // Selection is the URL's issue id; an id that no longer exists (e.g. after a re-run) selects nothing.
+  const selectedCluster = useMemo(() => clusters.find((c) => c.id === issueId) ?? null, [clusters, issueId]);
   const currentClusterId = selectedCluster?.id ?? null;
+
+  // Qualified `owner/repo:path` across repos; plain paths while the project has a single repo.
+  const manifest = useMemo(() => {
+    const byRepo = Object.fromEntries(Object.entries(data?.repoGraphsByRepo ?? {}).map(([repo, graph]) => [repo, graph.canonicalManifest]));
+    return mergeRepoManifests(byRepo, { qualifySingleRepo: false });
+  }, [data]);
 
   const selectedSolutionSet = currentClusterId ? (data?.solutionSetsByClusterId[currentClusterId] ?? null) : null;
 
@@ -290,16 +300,11 @@ export function useWorkspaceState(workspaceId: string, initialData?: HydratedWor
 
   // ---- Stream hydration setters ------------------------------------------
 
-  const setRepoGraph = useCallback((repoGraph: RepoGraph) => {
-    setData((prev) => (prev ? { ...prev, repoGraph } : prev));
-  }, []);
-
   const setSignalRun = useCallback((latestRun: SignalRunDoc) => {
     setData((prev) => (prev ? { ...prev, latestRun, workspace: { ...prev.workspace, latestRunId: latestRun.id } } : prev));
     setSignalOverrides({});
     setClusterMutations([]);
     setSpecSelections({});
-    setSelectedClusterId(null);
   }, []);
 
   const upsertSolutionSet = useCallback((clusterId: string, solutionSet: SolutionSetDoc) => {
@@ -322,15 +327,17 @@ export function useWorkspaceState(workspaceId: string, initialData?: HydratedWor
 
   return {
     status,
-    loadError,
+    loadError: loadError?.message ?? null,
     syncError,
     workspace: data?.workspace ?? null,
     repoGraph: data?.repoGraph ?? null,
+    repoGraphs: data?.repoGraphsByRepo ?? {},
+    manifest,
+    loadStatus: loadError?.httpStatus ?? null,
     latestRun: data?.latestRun ?? null,
     activeLens,
     clusters,
     selectedClusterId: currentClusterId,
-    selectCluster: setSelectedClusterId,
     isEvidenceDrawerOpen,
     highlightedSignalId,
     openEvidenceForSignal,
@@ -348,7 +355,6 @@ export function useWorkspaceState(workspaceId: string, initialData?: HydratedWor
     applyClusterAction,
     selectOptionTier,
     setGateChoice,
-    setRepoGraph,
     setSignalRun,
     upsertSolutionSet,
     refreshWorkspace,

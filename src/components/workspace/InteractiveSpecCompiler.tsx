@@ -1,22 +1,26 @@
 'use client';
 
-import { useMemo, type ReactNode } from 'react';
-import { Check, CircleCheck } from 'lucide-react';
+import { Fragment, useMemo, type ReactNode } from 'react';
+import { Check, ChevronDown, CircleCheck } from 'lucide-react';
 import type {
   CompiledSpecOutput,
   DecisionChoice,
   DecisionGatePatch,
+  ImpactedFile,
   RiskLevel,
   SignalUnit,
 } from '@/types/signalspec';
 import { AGENT_READINESS_WEIGHTS } from '@/lib/constants';
 import { Badge, MonoText, ProgressBar, cn, type BadgeTone } from '@/components/ui';
 import { CitationChip, renderTextWithCitations } from '@/components/evidence/CitationChip';
+import { RepoChip, splitRepoPath } from '@/components/projects/RepoChip';
 import { FileStatusBadge } from './SolutionOptionsComparison';
 
 export interface InteractiveSpecCompilerProps {
   compiledSpec: CompiledSpecOutput;
   decisionGates: DecisionGatePatch[];
+  /** Repo that unqualified paths resolve to. */
+  primaryRepoFullName: string;
   signalsById: Record<string, SignalUnit>;
   onSelectCitation: (signalId: string) => void;
   onSetGateChoice: (gateId: string, choice: DecisionChoice) => void;
@@ -38,11 +42,20 @@ function keyed(items: string[]): Array<{ key: string; text: string }> {
 export function InteractiveSpecCompiler({
   compiledSpec,
   decisionGates,
+  primaryRepoFullName,
   signalsById,
   onSelectCitation,
   onSetGateChoice,
 }: InteractiveSpecCompilerProps) {
-  const { readiness, sections, activeGateChoices } = compiledSpec;
+  const { sections, activeGateChoices } = compiledSpec;
+  const fileGroups = useMemo(() => {
+    const groups = new Map<string, ImpactedFile[]>();
+    for (const file of sections.impactedFiles) {
+      const repo = splitRepoPath(file.path, primaryRepoFullName, file.repoFullName).repoFullName;
+      groups.set(repo, [...(groups.get(repo) ?? []), file]);
+    }
+    return [...groups];
+  }, [sections.impactedFiles, primaryRepoFullName]);
 
   // Which gate injected each patched line → `Patched via DG-01` tags.
   const patchSource = useMemo(() => {
@@ -59,101 +72,120 @@ export function InteractiveSpecCompiler({
   const cite = (text: string) => renderTextWithCitations(text, signalsById, onSelectCitation);
 
   return (
-    <section aria-label="Interactive spec compiler" className="flex flex-col rounded-xl border border-line bg-surface">
+    <section aria-label="Interactive spec compiler" className="flex flex-col overflow-clip rounded-paper bg-surface shadow-paper">
       <ReadinessBar compiledSpec={compiledSpec} />
 
-      <div className="flex flex-col gap-8 px-5 py-5">
-        {/* ---- Decision gates ---- */}
-        {decisionGates.length > 0 && (
-          <div className="flex flex-col gap-3">
-            <SectionHeading index="DG" title="Decision Gates" meta={`${readiness.resolvedGatesCount}/${readiness.totalGatesCount} resolved`} />
-            <ul className="flex flex-col gap-3">
-              {decisionGates.map((gate) => (
-                <DecisionGateRow
-                  key={gate.id}
-                  gate={gate}
-                  choice={activeGateChoices[gate.id] ?? null}
-                  onChoose={(choice) => onSetGateChoice(gate.id, choice)}
-                  signalsById={signalsById}
-                  onSelectCitation={onSelectCitation}
-                />
-              ))}
-            </ul>
+      {/* ---- Decision gates ---- */}
+      {decisionGates.length > 0 && (
+        <div className="flex flex-col gap-4 px-6 pt-8 lg:px-10">
+          <div className="flex flex-col gap-1">
+            <div className="flex items-baseline gap-3">
+              <h3 className="font-display text-display-sm font-medium text-fg">Decisions</h3>
+            </div>
+            <p className="text-meta text-fg-subtle">Each choice patches the spec below.</p>
           </div>
-        )}
+          <ul className="flex flex-col gap-3">
+            {decisionGates.map((gate) => (
+              <DecisionGateRow
+                key={gate.id}
+                gate={gate}
+                choice={activeGateChoices[gate.id] ?? null}
+                onChoose={(choice) => onSetGateChoice(gate.id, choice)}
+                signalsById={signalsById}
+                onSelectCitation={onSelectCitation}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div className="flex flex-col gap-10 px-6 py-10 lg:px-10">
+        <p className="-mb-4 text-meta text-fg-subtle">Compiled spec · updates live as you decide</p>
 
         {/* ---- 1. Problem ---- */}
-        <div className="flex flex-col gap-2.5">
-          <SectionHeading index="01" title="Problem Statement & Verbatim Customer Evidence" />
-          <p className="whitespace-pre-line text-[13px] leading-relaxed text-fg-muted">{cite(sections.problemStatement)}</p>
+        <div className="flex max-w-[720px] flex-col">
+          <SectionHeading index="1" title="Problem Statement" />
+          <p className="whitespace-pre-line text-body text-fg">{cite(sections.problemStatement)}</p>
         </div>
 
         {/* ---- 2. Architecture ---- */}
-        <div className="flex flex-col gap-2.5">
-          <SectionHeading index="02" title="Selected Solution Architecture & Verified Impacted Files" />
+        <div className="flex flex-col">
+          <SectionHeading index="2" title="Solution Architecture" />
           {compiledSpec.selectedOptionTier === null ? (
-            <p className="rounded-lg border border-dashed border-line px-3 py-3 text-xs text-fg-subtle">
+            <p className="max-w-[720px] rounded-xl bg-surface-sunken px-4 py-3 text-meta text-fg-muted">
               Select Option A, B or C above to compile the architecture section (+{AGENT_READINESS_WEIGHTS.OPTION_SELECTED}% readiness).
             </p>
           ) : (
-            <>
-              <p className="whitespace-pre-line text-[13px] leading-relaxed text-fg-muted">{cite(sections.solutionArchitecture)}</p>
+            <div className="flex flex-col gap-5">
+              <p className="max-w-[720px] whitespace-pre-line text-body text-fg">{cite(sections.solutionArchitecture)}</p>
               {sections.impactedFiles.length > 0 && (
-                <div className="overflow-x-auto rounded-lg border border-line">
-                  <table className="w-full min-w-[520px] text-left text-2xs">
-                    <thead className="bg-canvas text-fg-subtle">
+                <div className="overflow-x-auto rounded-xl shadow-paper">
+                  <table className="w-full min-w-[520px] text-left text-meta">
+                    <thead className="bg-surface-raised text-fg-subtle">
                       <tr>
-                        <th className="px-3 py-1.5 font-medium">Path</th>
-                        <th className="px-3 py-1.5 font-medium">Symbols</th>
-                        <th className="px-3 py-1.5 font-medium">Change</th>
-                        <th className="px-3 py-1.5 text-right font-medium">Status</th>
+                        <th className="px-3 py-2 font-medium">Path</th>
+                        <th className="px-3 py-2 font-medium">Symbols</th>
+                        <th className="px-3 py-2 font-medium">Change</th>
+                        <th className="px-3 py-2 text-right font-medium">Status</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line">
-                      {sections.impactedFiles.map((file) => (
-                        <tr key={file.path} className="align-top">
-                          <td className="px-3 py-2 font-mono text-fg">
-                            <span className="break-all" title={file.path}>
-                              {file.path}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2 font-mono text-sky-300">{file.symbols?.join(', ') || '—'}</td>
-                          <td className="px-3 py-2 text-fg-muted">{file.changeSummary}</td>
-                          <td className="px-3 py-2 text-right">
-                            <FileStatusBadge file={file} />
-                          </td>
-                        </tr>
+                      {fileGroups.map(([repo, files]) => (
+                        <Fragment key={repo}>
+                          {fileGroups.length > 1 && (
+                            <tr className="bg-surface-raised">
+                              <th colSpan={4} scope="colgroup" className="px-3 py-1.5 text-left text-meta font-medium text-fg-muted">
+                                {repo} · {files.length} {files.length === 1 ? 'file' : 'files'}
+                              </th>
+                            </tr>
+                          )}
+                          {files.map((file) => (
+                            <tr key={file.path} className="align-top">
+                              <td className="px-3 py-2.5 font-mono text-fg">
+                                <RepoChip repoFullName={repo} className="mr-1.5" />
+                                <span className="break-all" title={file.path}>
+                                  {splitRepoPath(file.path, repo).path}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2.5 font-mono text-info">{file.symbols?.join(', ') || '—'}</td>
+                              <td className="px-3 py-2.5 text-fg-muted">{file.changeSummary}</td>
+                              <td className="px-3 py-2.5 text-right">
+                                <FileStatusBadge file={file} />
+                              </td>
+                            </tr>
+                          ))}
+                        </Fragment>
                       ))}
                     </tbody>
                   </table>
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
 
         {/* ---- 3. Scope ---- */}
-        <div className="flex flex-col gap-2.5">
-          <SectionHeading index="03" title="Explicit Scope & Non-Goals" />
-          <div className="grid gap-4 md:grid-cols-2">
+        <div className="flex max-w-[720px] flex-col">
+          <SectionHeading index="3" title="Explicit Scope & Non-Goals" />
+          <div className="grid gap-8 md:grid-cols-2">
             <SpecList label="In scope" items={sections.inScope} patched={[]} patchSource={patchSource} render={cite} marker="+" />
             <SpecList label="Non-goals" items={sections.nonGoals} patched={sections.patchedNonGoals} patchSource={patchSource} render={cite} marker="×" />
           </div>
         </div>
 
         {/* ---- 4. Edge cases ---- */}
-        <div className="flex flex-col gap-2.5">
-          <SectionHeading index="04" title="Edge Cases & Failure Modes" />
-          <ul className="flex flex-col divide-y divide-line rounded-lg border border-line">
+        <div className="flex max-w-[720px] flex-col">
+          <SectionHeading index="4" title="Edge Cases & Failure Modes" />
+          <ul className="flex flex-col divide-y divide-line">
             {sections.edgeCases.map((edge) => (
-              <li key={edge.scenario} className="flex flex-col gap-1.5 px-3 py-2.5">
+              <li key={edge.scenario} className="flex flex-col gap-1.5 py-3 first:pt-0">
                 <div className="flex items-start gap-2">
-                  <Badge tone={RISK_TONES[edge.riskLevel]} className="uppercase">
+                  <Badge tone={RISK_TONES[edge.riskLevel]} className="capitalize">
                     {edge.riskLevel}
                   </Badge>
-                  <span className="min-w-0 flex-1 text-xs font-medium text-fg">{edge.scenario}</span>
+                  <span className="min-w-0 flex-1 text-[13px] font-medium text-fg">{edge.scenario}</span>
                 </div>
-                <p className="text-xs leading-relaxed text-fg-muted">{edge.expectedHandling}</p>
+                <p className="text-body text-fg-muted">{edge.expectedHandling}</p>
                 {edge.relatedSignalIds && edge.relatedSignalIds.length > 0 && (
                   <div className="flex flex-wrap gap-1">
                     {edge.relatedSignalIds.map((id) => (
@@ -163,30 +195,32 @@ export function InteractiveSpecCompiler({
                 )}
               </li>
             ))}
-            {sections.edgeCases.length === 0 && <li className="px-3 py-2.5 text-xs text-fg-subtle">No edge cases documented.</li>}
+            {sections.edgeCases.length === 0 && <li className="py-3 text-meta text-fg-subtle">No edge cases documented.</li>}
           </ul>
         </div>
 
         {/* ---- 5. Acceptance & contract ---- */}
-        <div className="flex flex-col gap-2.5">
-          <SectionHeading index="05" title="Acceptance Criteria & Execution Contract" />
-          <SpecList
-            label="Given / When / Then"
-            items={sections.acceptanceCriteria}
-            patched={sections.patchedAcceptanceCriteria}
-            patchSource={patchSource}
-            render={(text) => <GivenWhenThen text={text} render={cite} />}
-            marker="✓"
-          />
-          <SpecList
-            label="Execution contract"
-            items={sections.executionContract}
-            patched={sections.patchedContractClauses}
-            patchSource={patchSource}
-            render={cite}
-            marker="§"
-            mono
-          />
+        <div className="flex max-w-[720px] flex-col">
+          <SectionHeading index="5" title="Acceptance Criteria & Execution Contract" />
+          <div className="flex flex-col gap-5">
+            <SpecList
+              label="Given / When / Then"
+              items={sections.acceptanceCriteria}
+              patched={sections.patchedAcceptanceCriteria}
+              patchSource={patchSource}
+              render={(text) => <GivenWhenThen text={text} render={cite} />}
+              marker="✓"
+            />
+            <SpecList
+              label="Execution contract"
+              items={sections.executionContract}
+              patched={sections.patchedContractClauses}
+              patchSource={patchSource}
+              render={cite}
+              marker="§"
+              mono
+            />
+          </div>
         </div>
       </div>
     </section>
@@ -201,61 +235,61 @@ function ReadinessBar({ compiledSpec }: { compiledSpec: CompiledSpecOutput }) {
   const parts = [
     { label: 'Option', value: r.optionSelectedScore, max: AGENT_READINESS_WEIGHTS.OPTION_SELECTED },
     { label: 'Paths', value: r.pathsVerifiedScore, max: AGENT_READINESS_WEIGHTS.PATHS_VERIFIED },
-    {
-      label: 'Gates',
-      value: r.decisionGatesScore,
-      max: AGENT_READINESS_WEIGHTS.DECISION_GATES,
-      extra: `(${r.resolvedGatesCount}/${r.totalGatesCount})`,
-    },
+    { label: 'Gates', value: r.decisionGatesScore, max: AGENT_READINESS_WEIGHTS.DECISION_GATES },
     { label: 'Evidence', value: r.evidenceAndCriteriaScore, max: AGENT_READINESS_WEIGHTS.EVIDENCE_AND_CRITERIA },
   ];
 
   return (
-    <div className="sticky top-0 z-20 rounded-t-xl border-b border-line bg-surface/95 px-5 py-3 backdrop-blur">
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-        <div className="flex items-center gap-2.5" role="status" aria-live="polite" aria-atomic="true">
-          {ready ? (
-            <CircleCheck className="size-4 text-emerald-400" aria-hidden="true" />
-          ) : (
-            <span className="size-2 rounded-full bg-sky-400 animate-progress-pulse" aria-hidden="true" />
-          )}
-          <span className={cn('font-mono text-xl font-semibold tabular-nums', ready ? 'text-emerald-300' : 'text-fg')}>{r.total}%</span>
-          <span className={cn('text-xs', ready ? 'text-emerald-300' : 'text-fg-muted')}>{ready ? 'Agent Ready' : 'Readiness'}</span>
-        </div>
-        <ProgressBar value={r.total} tone={ready ? 'success' : 'info'} className="min-w-[120px] flex-1" />
-        <MonoText tone="subtle" truncate className="min-w-0 max-w-full text-2xs" title={`.claude/specs/${compiledSpec.slug}.md`}>
-          {compiledSpec.slug}.md
-        </MonoText>
-      </div>
-      <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-2xs tabular-nums">
-        {parts.map((p) => (
-          <div key={p.label} className="flex items-center gap-1">
-            <dt className="text-fg-subtle">{p.label}</dt>
-            <dd className={p.value === p.max ? 'text-emerald-300' : 'text-fg-muted'}>
-              {p.value}/{p.max}%{p.extra && <span className="ml-1 text-fg-subtle">{p.extra}</span>}
-            </dd>
-          </div>
-        ))}
-        {r.unverifiedPathsCount > 0 && (
-          <div className="text-amber-300">{r.unverifiedPathsCount} unverified path{r.unverifiedPathsCount === 1 ? '' : 's'}</div>
+    <div className="sticky top-11 z-10 flex min-h-14 flex-wrap items-center gap-x-4 gap-y-2 rounded-t-paper border-b border-line bg-surface/95 px-6 py-2 backdrop-blur-sm lg:px-10">
+      <div className="flex items-center gap-2.5" role="status" aria-live="polite" aria-atomic="true">
+        {ready ? (
+          <CircleCheck className="size-4 text-success" aria-hidden="true" />
+        ) : (
+          <span className="size-2 animate-progress-pulse rounded-full bg-info-solid" aria-hidden="true" />
         )}
-      </dl>
+        <span className={cn('font-mono text-xl font-semibold tabular-nums', ready ? 'text-success' : 'text-fg')}>{r.total}%</span>
+        <span className={cn('text-meta font-medium', ready ? 'text-success' : 'text-fg-muted')}>{ready ? 'Agent Ready' : 'Readiness'}</span>
+      </div>
+      <ProgressBar value={r.total} tone={ready ? 'success' : 'info'} className="min-w-[120px] flex-1" />
+      {r.totalGatesCount > 0 && (
+        <MonoText tone="subtle" className="text-meta">
+          {r.resolvedGatesCount}/{r.totalGatesCount} resolved
+        </MonoText>
+      )}
+      <details className="group/breakdown relative">
+        <summary className="focus-ring inline-flex cursor-pointer list-none items-center gap-1 rounded-md px-1.5 py-1 text-meta text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg">
+          Breakdown
+          <ChevronDown className="size-3 transition-transform group-open/breakdown:rotate-180" aria-hidden="true" />
+        </summary>
+        <div className="absolute right-0 top-full z-40 mt-2 w-64 rounded-xl bg-surface p-3 shadow-overlay">
+          <dl className="flex flex-col gap-1.5 text-meta">
+            {parts.map((p) => (
+              <div key={p.label} className="flex items-center justify-between gap-3">
+                <dt className="text-fg-subtle">{p.label}</dt>
+                <dd className={cn('font-mono tabular-nums', p.value === p.max ? 'text-success' : 'text-fg-muted')}>
+                  {p.value}/{p.max}%
+                </dd>
+              </div>
+            ))}
+          </dl>
+          {r.unverifiedPathsCount > 0 && (
+            <p className="mt-2 text-meta text-warning">
+              {r.unverifiedPathsCount} unverified path{r.unverifiedPathsCount === 1 ? '' : 's'}
+            </p>
+          )}
+        </div>
+      </details>
     </div>
   );
 }
 
-function SectionHeading({ index, title, meta }: { index: string; title: string; meta?: string }) {
+function SectionHeading({ index, title }: { index: string; title: string }) {
   return (
-    <div className="flex items-baseline gap-2.5 border-b border-line pb-2">
-      <MonoText tone="subtle" className="text-2xs">
+    <div className="flex items-baseline gap-3 pb-3">
+      <span className="font-mono text-meta tabular-nums text-fg-faint" aria-hidden="true">
         {index}
-      </MonoText>
-      <h3 className="text-[13px] font-semibold text-fg">{title}</h3>
-      {meta && (
-        <MonoText tone="subtle" className="ml-auto text-2xs">
-          {meta}
-        </MonoText>
-      )}
+      </span>
+      <h3 className="font-display text-display-sm font-medium text-fg">{title}</h3>
     </div>
   );
 }
@@ -274,21 +308,30 @@ function DecisionGateRow({
   onSelectCitation: (id: string) => void;
 }) {
   return (
-    <li className={cn('rounded-lg border p-3.5 transition-colors', choice ? 'border-line bg-canvas' : 'border-amber-400/20 bg-amber-400/[0.03]')}>
-      <div className="flex flex-wrap items-start gap-2">
-        <MonoText tone={choice ? 'success' : 'warning'} className="mt-px text-2xs">
+    <li className={cn('rounded-xl p-4 transition-colors', choice ? 'bg-surface-raised' : 'bg-warning-bg')}>
+      <div className="flex flex-wrap items-center gap-2">
+        {choice ? (
+          <Badge tone="success" dot>
+            Decided
+          </Badge>
+        ) : (
+          <Badge tone="warning" dot>
+            Needs decision
+          </Badge>
+        )}
+        <MonoText tone="subtle" className="text-2xs">
           {gate.id}
         </MonoText>
-        <p className="min-w-0 flex-1 text-[13px] font-medium leading-snug text-fg">{gate.question}</p>
         {gate.relatedSignalIds && gate.relatedSignalIds.length > 0 && (
-          <div className="flex flex-wrap gap-1">
+          <div className="ml-auto flex flex-wrap gap-1">
             {gate.relatedSignalIds.map((id) => (
               <CitationChip key={id} signalId={id} signal={signalsById[id]} onSelect={onSelectCitation} />
             ))}
           </div>
         )}
       </div>
-      {gate.contextNote && <p className="mt-1 pl-[42px] text-xs leading-relaxed text-fg-subtle">{gate.contextNote}</p>}
+      <p className="mt-2 text-lead font-medium text-fg">{gate.question}</p>
+      {gate.contextNote && <p className="mt-1 text-meta text-fg-subtle">{gate.contextNote}</p>}
 
       <div
         role="radiogroup"
@@ -314,25 +357,25 @@ function DecisionGateRow({
               data-gate-choice={c}
               onClick={() => onChoose(c)}
               className={cn(
-                'focus-ring flex flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left transition-[border-color,background-color,box-shadow] duration-150',
+                'focus-ring flex flex-col gap-1.5 rounded-lg p-3 text-left transition-[background-color,box-shadow,opacity] duration-150',
                 selected
-                  ? 'border-emerald-400/40 bg-emerald-400/[0.06] shadow-[0_0_0_1px_rgba(52,211,153,0.25)]'
-                  : 'border-line bg-surface hover:border-line-strong hover:bg-surface-hover',
+                  ? 'bg-success-bg/60 shadow-[0_0_0_2px_#047857]'
+                  : cn('bg-surface shadow-paper hover:shadow-raised', choice && 'opacity-70 hover:opacity-100'),
               )}
             >
               <span className="flex items-center gap-2">
                 <span
                   className={cn(
-                    'flex size-4 items-center justify-center rounded font-mono text-[10px] font-semibold',
-                    selected ? 'bg-emerald-400 text-canvas' : 'bg-white/[0.06] text-fg-muted',
+                    'flex size-5 shrink-0 items-center justify-center rounded-md font-mono text-[10px] font-semibold',
+                    selected ? 'bg-success-solid text-white' : 'bg-surface-hover text-fg-muted',
                   )}
                 >
                   {selected ? <Check className="size-2.5" strokeWidth={3} aria-hidden="true" /> : c}
                 </span>
-                <span className={cn('text-xs font-medium', selected ? 'text-fg' : 'text-fg-muted')}>{option.label}</span>
+                <span className="text-[13px] font-medium text-fg">{option.label}</span>
                 {gate.defaultChoice === c && !choice && <span className="ml-auto text-2xs text-fg-subtle">suggested</span>}
               </span>
-              <span className="line-clamp-2 font-mono text-2xs leading-relaxed text-fg-subtle">{option.contractClause}</span>
+              <span className="line-clamp-2 font-mono text-2xs text-fg-subtle">{option.contractClause}</span>
             </button>
           );
         })}
@@ -360,8 +403,8 @@ function SpecList({
 }) {
   const patchedSet = new Set(patched);
   return (
-    <div className="flex flex-col gap-1.5">
-      <h4 className="text-2xs font-medium uppercase tracking-wider text-fg-subtle">{label}</h4>
+    <div className={cn('flex flex-col gap-2', mono && 'rounded-xl bg-surface-sunken p-4')}>
+      <h4 className="text-meta font-medium text-fg-subtle">{label}</h4>
       <ul className="flex flex-col gap-0.5">
         {keyed(items).map(({ key, text }) => {
           const isPatched = patchedSet.has(text);
@@ -369,21 +412,21 @@ function SpecList({
           return (
             <li
               key={isPatched ? `${gateId ?? 'patch'}:${key}` : key}
-              className={cn('flex gap-2 px-2 py-1 text-xs leading-relaxed', isPatched && 'patched-line', mono ? 'font-mono text-2xs text-fg-muted' : 'text-fg-muted')}
+              className={cn('-mx-2 flex gap-2 px-2 py-1', isPatched && 'patched-line', mono ? 'font-mono text-meta text-fg-muted' : 'text-body text-fg')}
             >
-              <span className="w-3 shrink-0 text-center font-mono text-fg-subtle" aria-hidden="true">
+              <span className="w-3 shrink-0 text-center font-mono text-fg-faint" aria-hidden="true">
                 {marker}
               </span>
               <span className="min-w-0 flex-1">{render(text)}</span>
               {isPatched && (
-                <span className="shrink-0 self-start whitespace-nowrap rounded border border-emerald-400/20 px-1 font-mono text-[10px] text-emerald-300">
+                <Badge tone="success" className="self-start font-sans">
                   Patched via {gateId ?? 'DG'}
-                </span>
+                </Badge>
               )}
             </li>
           );
         })}
-        {items.length === 0 && <li className="px-2 py-1 text-xs text-fg-subtle">None.</li>}
+        {items.length === 0 && <li className="py-1 text-meta text-fg-subtle">None.</li>}
       </ul>
     </div>
   );
@@ -397,7 +440,7 @@ function GivenWhenThen({ text, render }: { text: string; render: (text: string) 
     <>
       {parts.map((part, i) =>
         /^(Given|When|Then|And)$/.test(part) ? (
-          <span key={i} className="font-mono text-2xs font-semibold text-sky-300">
+          <span key={i} className="font-mono text-2xs font-semibold text-info">
             {part}
           </span>
         ) : (

@@ -26,13 +26,8 @@ export const OPEN_BYOK_EVENT = 'signalspec:open-byok';
 /** Fired (same tab) by anything that writes or clears `BYOK_STORAGE_KEY`. */
 export const BYOK_CHANGED_EVENT = 'signalspec:byok-changed';
 
-/** Dispatches a cancelable window event; returns true if a listener claimed it. */
-export function requestOverlay(eventName: string): boolean {
-  return !window.dispatchEvent(new CustomEvent(eventName, { cancelable: true }));
-}
-
 // ---------------------------------------------------------------------------
-// GET /api/auth/me — fetched once per page load, shared by header + Path C
+// GET /api/auth/me — fetched once per page load, shared by the landing header, hero and app shell
 // ---------------------------------------------------------------------------
 
 export type AuthState =
@@ -83,7 +78,6 @@ export function SignalSpecMark({ className }: { className?: string }) {
 
 const NAV = [
   { href: '#pipeline', label: 'Pipeline' },
-  { href: '#paths', label: 'Get started' },
   { href: '#compare', label: 'Compare' },
 ] as const;
 
@@ -122,7 +116,7 @@ export function LandingHeader() {
           <GitHubStatusPill auth={auth} />
           <Button size="sm" variant={configured ? 'secondary' : 'primary'} onClick={openBYOK} aria-haspopup="dialog">
             {configured ? (
-              <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+              <span className="size-1.5 rounded-full bg-success-solid" aria-hidden="true" />
             ) : (
               <KeyRound className="size-3.5" aria-hidden="true" />
             )}
@@ -150,23 +144,28 @@ function GitHubStatusPill({ auth }: { auth: AuthState }) {
 
   if (auth.status === 'ready' && auth.me.authenticated && auth.me.githubUser) {
     return (
-      <span className={cn(base, 'text-fg')} title="GitHub App connected">
-        <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-        <Github className="size-3.5 text-fg-muted" aria-hidden="true" />
-        <span className="font-mono">@{auth.me.githubUser.login}</span>
-      </span>
+      <Link href="/projects" className={cn(base, 'text-fg hover:border-line-strong')}>
+        {auth.me.githubUser.avatarUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={auth.me.githubUser.avatarUrl} alt="" className="size-4 rounded-full" />
+        ) : (
+          <Github className="size-3.5 text-fg-muted" aria-hidden="true" />
+        )}
+        Open projects
+      </Link>
     );
   }
 
-  if (auth.status === 'ready') {
+  if (auth.status === 'ready' && auth.me.githubOAuthConfigured) {
     return (
-      <a href="/api/auth/github/login?returnTo=/" className={cn(base, 'text-fg-muted hover:border-line-strong hover:text-fg')}>
-        <span className="size-1.5 rounded-full bg-fg-subtle" aria-hidden="true" />
+      <a href="/api/auth/github/login?returnTo=/projects" className={cn(base, 'text-fg-muted hover:border-line-strong hover:text-fg')}>
         <Github className="size-3.5" aria-hidden="true" />
-        Connect GitHub
+        Sign in with GitHub
       </a>
     );
   }
+
+  if (auth.status === 'ready') return null;
 
   return (
     <span

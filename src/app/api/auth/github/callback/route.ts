@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { DEFAULT_POST_AUTH_PATH } from "@/lib/constants";
 import {
   clearOAuthStateCookie,
   readOAuthStateCookie,
@@ -27,7 +28,7 @@ interface GitHubUserResponse {
 
 function sanitizeReturnTo(raw: string): string {
   if (!raw || !raw.startsWith("/") || raw.startsWith("//") || /[\r\n\\]/.test(raw)) {
-    return "/";
+    return DEFAULT_POST_AUTH_PATH;
   }
   return raw;
 }

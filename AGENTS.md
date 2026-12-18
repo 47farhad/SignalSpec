@@ -16,7 +16,7 @@ Read first: [`README.md`](README.md) (overview), [`docs/MASTER_PLAN.md`](docs/MA
 - Private repo source is never persisted or logged; tenant-scoped Firestore paths (`users/{githubUserId}/...`).
 - Local Agent Bridge is dev-only with 4 guardrails; must stay disabled in production.
 - No real payment processors (no Stripe SDK / checkout sessions) and no paywall on BYOK providers. The only paid gate is the server-enforced **mock** Vertex AI entitlement (test card, encrypted cookie) — see `docs/VERTEX_PAYMENT_PLAN.md`. Card data is never persisted or logged.
-- Prioritization formula and lens table: MASTER_PLAN §6 Stage 3. UI rubric (restrained dark-zinc theme, semantic color only, mono for ids/paths/scores, `tabular-nums`): MASTER_PLAN §3.
+- Prioritization formula and lens table: MASTER_PLAN §6 Stage 3. UI rubric (Paper & Ink light theme, semantic color only, mono for ids/paths/scores, `tabular-nums`): [`docs/WORKSPACE_UI_UX_REDESIGN.md`](docs/WORKSPACE_UI_UX_REDESIGN.md) + [`docs/PROJECTS_UI_UX.md`](docs/PROJECTS_UI_UX.md) + MASTER_PLAN §3.
 
 ## Conventions
 - Tests sit next to code in `__tests__/`. Keep diffs minimal, match existing patterns, reuse existing utilities.

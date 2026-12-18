@@ -11,6 +11,7 @@
  *  - Accessible private repository listing for the Private Repo Picker modal
  */
 
+import { PROJECT_LIMITS } from "@/lib/constants";
 import {
   normalizeRepoPath,
   truncateToByteCap,
@@ -21,6 +22,7 @@ import {
   redactSecrets,
 } from "@/lib/security/crypto";
 import type {
+  AccessibleRepo,
   GitHubSessionPayload,
   PrivateRepoSummary,
   RepoFileContent,
@@ -650,11 +652,47 @@ export function createOAuthGitHubProvider(
 interface GitHubUserRepoItem {
   id: number;
   full_name: string;
+  owner?: { login?: string };
   default_branch: string;
   private: boolean;
   description: string | null;
+  language?: string | null;
+  topics?: string[];
   updated_at?: string;
-  pushed_at?: string;
+  pushed_at?: string | null;
+}
+
+const GITHUB_REPOS_PER_PAGE = 100;
+
+function parseNextLinkUrl(linkHeader: string | null): string | null {
+  if (!linkHeader) return null;
+  const parts = linkHeader.split(",");
+  for (const part of parts) {
+    const match = /<([^>]+)>\s*;\s*rel="next"/i.exec(part.trim());
+    if (match?.[1] && match[1].startsWith(`${GITHUB_API_BASE}/`)) {
+      return match[1];
+    }
+  }
+  return null;
+}
+
+function mapGitHubUserRepo(item: GitHubUserRepoItem): AccessibleRepo {
+  const ownerFromFullName = item.full_name.split("/")[0] || "";
+  const updatedAt = item.updated_at || item.pushed_at || new Date().toISOString();
+  return {
+    id: item.id,
+    fullName: item.full_name,
+    owner: item.owner?.login || ownerFromFullName,
+    defaultBranch: item.default_branch || "main",
+    private: Boolean(item.private),
+    description: item.description ?? null,
+    language: typeof item.language === "string" ? item.language : null,
+    topics: Array.isArray(item.topics)
+      ? item.topics.filter((t): t is string => typeof t === "string")
+      : [],
+    pushedAt: typeof item.pushed_at === "string" ? item.pushed_at : null,
+    updatedAt,
+  };
 }
 
 /**
@@ -674,7 +712,7 @@ export async function listAccessiblePrivateRepos(
   };
 
   const res = await githubFetch(
-    `${GITHUB_API_BASE}/user/repos?sort=updated&per_page=100&affiliation=owner,collaborator,organization_member`,
+    `${GITHUB_API_BASE}/user/repos?sort=updated&per_page=${GITHUB_REPOS_PER_PAGE}&affiliation=owner,collaborator,organization_member`,
     { method: "GET" },
     auth,
   );
@@ -692,4 +730,60 @@ export async function listAccessiblePrivateRepos(
     description: item.description ?? null,
     updatedAt: item.updated_at || item.pushed_at || new Date().toISOString(),
   }));
+}
+
+export interface ListAllAccessibleReposOptions {
+  onSessionRefreshed?: (
+    updated: GitHubSessionPayload,
+  ) => Promise<void> | void;
+  maxPages?: number;
+}
+
+/**
+ * Paginates `GET /user/repos` via GitHub's `Link: rel="next"` header to return all
+ * repositories visible to the user's OAuth token (up to `maxPages * 100`), with
+ * automatic 401 token refresh across pages.
+ */
+export async function listAllAccessibleRepos(
+  session: GitHubSessionPayload,
+  options: ListAllAccessibleReposOptions = {},
+): Promise<AccessibleRepo[]> {
+  const maxPages = Math.max(
+    1,
+    Math.min(
+      options.maxPages ?? PROJECT_LIMITS.MAX_GITHUB_REPO_PAGES,
+      PROJECT_LIMITS.MAX_GITHUB_REPO_PAGES,
+    ),
+  );
+  const auth: GitHubAuthContext = {
+    mode: "oauth",
+    session: { ...session },
+    onSessionRefreshed: options.onSessionRefreshed,
+  };
+
+  const seenIds = new Set<number>();
+  const repos: AccessibleRepo[] = [];
+  let nextUrl: string | null =
+    `${GITHUB_API_BASE}/user/repos?sort=pushed&per_page=${GITHUB_REPOS_PER_PAGE}&affiliation=owner,collaborator,organization_member`;
+
+  for (let page = 0; page < maxPages && nextUrl; page++) {
+    const res = await githubFetch(nextUrl, { method: "GET" }, auth);
+    const items = await parseJsonOrThrow<GitHubUserRepoItem[]>(
+      res,
+      "GitHub accessible repositories list",
+    );
+
+    for (const item of items) {
+      if (seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      repos.push(mapGitHubUserRepo(item));
+    }
+
+    if (items.length === 0) {
+      break;
+    }
+    nextUrl = parseNextLinkUrl(res.headers.get("link"));
+  }
+
+  return repos;
 }

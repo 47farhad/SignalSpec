@@ -18,7 +18,9 @@ import {
   FALLBACK_RATE_LIMITS,
   FIRESTORE_COLLECTIONS,
   FRONTEND_PATH_PATTERNS,
+  INBOX_LIMITS,
   INDEXER_VERSION,
+  PROJECT_LIMITS,
   SCHEMA_DB_PATH_PATTERNS,
   SESSION_COOKIES,
   SOLVER_VERSION,
@@ -29,9 +31,13 @@ import type {
   CapabilityRelation,
   CompiledSpecDoc,
   EffortBreakdown,
+  FeedbackSourceProvider,
   HydratedWorkspacePayload,
+  InboxFeedbackItem,
   OpportunityCluster,
   OwnerType,
+  ProjectDoc,
+  ProjectRepoRef,
   RateLimitDoc,
   RepoGraph,
   RepoSnapshotDoc,
@@ -43,6 +49,8 @@ import type {
   WorkspaceDoc,
   WorkspaceOverridesPatchRequest,
 } from "@/types/signalspec";
+import type { NormalizedSourceEvent } from "@/lib/sources/adapters";
+import { redactSecrets } from "@/lib/security/crypto";
 
 // ============================================================================
 // Typed Persistence Errors
@@ -97,6 +105,36 @@ export class TenantIsolationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "TenantIsolationError";
+  }
+}
+
+export class ProjectRepoLimitError extends Error {
+  readonly status = 400;
+  readonly code = "PROJECT_REPO_LIMIT_EXCEEDED";
+
+  constructor(maxRepos: number = PROJECT_LIMITS.MAX_REPOS_PER_PROJECT) {
+    super(`A project can contain at most ${maxRepos} repositories.`);
+    this.name = "ProjectRepoLimitError";
+  }
+}
+
+export class ProjectRepoNotFoundError extends Error {
+  readonly status = 404;
+  readonly code = "PROJECT_REPO_NOT_FOUND";
+
+  constructor(repoFullName: string) {
+    super(`Repository '${repoFullName}' is not attached to this project.`);
+    this.name = "ProjectRepoNotFoundError";
+  }
+}
+
+export class ProjectValidationError extends Error {
+  readonly status = 400;
+  readonly code = "PROJECT_VALIDATION_ERROR";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "ProjectValidationError";
   }
 }
 
@@ -203,6 +241,22 @@ async function listSubcollectionDocs<T>(
   return snap.docs.map((d) => ({ id: d.id, data: d.data() as T }));
 }
 
+async function deleteDoc(docPath: string): Promise<void> {
+  if (shouldUseMemoryStore()) {
+    getMemoryDb().docs.delete(docPath);
+    return;
+  }
+
+  await getFirestoreClient().doc(docPath).delete();
+}
+
+async function deleteSubcollectionDocs(collectionPath: string): Promise<void> {
+  const docs = await listSubcollectionDocs<unknown>(collectionPath);
+  for (const entry of docs) {
+    await deleteDoc(`${collectionPath}/${entry.id}`);
+  }
+}
+
 // ============================================================================
 // Repository Snapshot Caching & Strict Private Tenant Isolation
 // ============================================================================
@@ -283,7 +337,7 @@ export async function saveRepoSnapshot(
 
 async function readRepoSnapshotWithTenantCheck(
   snapshotPath: string,
-  workspace: WorkspaceDoc,
+  repoSource: RepoSource,
   viewer: WorkspaceViewer,
 ): Promise<RepoSnapshotDoc | null> {
   if (snapshotPath.includes("..")) {
@@ -292,7 +346,7 @@ async function readRepoSnapshotWithTenantCheck(
     );
   }
 
-  if (workspace.repoSource === "oauth") {
+  if (repoSource === "oauth") {
     if (!viewer.githubUserId) {
       throw new WorkspaceForbiddenError(
         "Private repository snapshot requires authenticated GitHub ownership.",
@@ -304,14 +358,14 @@ async function readRepoSnapshotWithTenantCheck(
         "Cross-tenant private repository snapshot access blocked.",
       );
     }
-  } else if (workspace.repoSource === "public") {
+  } else if (repoSource === "public") {
     const publicPrefix = `${FIRESTORE_COLLECTIONS.PUBLIC_REPO_SNAPSHOTS}/`;
     if (!snapshotPath.startsWith(publicPrefix)) {
       throw new TenantIsolationError(
         "Public workspace cannot read non-public repository snapshots.",
       );
     }
-  } else if (workspace.repoSource === "local") {
+  } else if (repoSource === "local") {
     const localPrefix = `${FIRESTORE_COLLECTIONS.USERS}/local-dev/${FIRESTORE_COLLECTIONS.REPO_SNAPSHOTS}/`;
     if (!snapshotPath.startsWith(localPrefix)) {
       throw new TenantIsolationError(
@@ -336,10 +390,85 @@ export interface CreateWorkspaceParams {
   id?: string;
   ownerType: OwnerType;
   ownerId: string;
+  name?: string;
+  repos?: ProjectRepoRef[];
   repoSource: RepoSource;
   repoFullName: string;
   repoSnapshotPath?: string | null;
   activeLens?: StrategyLens;
+}
+
+function dedupeProjectRepos(repos: readonly ProjectRepoRef[]): ProjectRepoRef[] {
+  const seen = new Set<string>();
+  const result: ProjectRepoRef[] = [];
+  for (const repo of repos) {
+    const key = repo.repoFullName.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push({
+      ...repo,
+      repoFullName: repo.repoFullName.trim(),
+      repoSnapshotPath: repo.repoSnapshotPath ?? null,
+    });
+  }
+  return result;
+}
+
+function syncPrimaryRepoFields(doc: WorkspaceDoc): WorkspaceDoc {
+  const primary = doc.repos[0];
+  if (primary) {
+    return {
+      ...doc,
+      repoSource: primary.repoSource,
+      repoFullName: primary.repoFullName,
+      repoSnapshotPath: primary.repoSnapshotPath,
+    };
+  }
+  return {
+    ...doc,
+    repoFullName: "",
+    repoSnapshotPath: null,
+  };
+}
+
+/**
+ * Normalizes legacy single-repo workspace documents that predate `name` / `repos`.
+ */
+function normalizeWorkspaceDoc(raw: WorkspaceDoc): WorkspaceDoc {
+  const hasReposArray = Array.isArray(raw.repos);
+  const repos: ProjectRepoRef[] = hasReposArray
+    ? dedupeProjectRepos(raw.repos)
+    : raw.repoFullName?.trim()
+      ? [
+          {
+            repoFullName: raw.repoFullName.trim(),
+            repoSource: raw.repoSource,
+            repoSnapshotPath: raw.repoSnapshotPath ?? null,
+            addedAt: raw.createdAt,
+          },
+        ]
+      : [];
+
+  const primary = repos[0];
+  const name =
+    typeof raw.name === "string" && raw.name.trim().length > 0
+      ? raw.name.trim()
+      : primary?.repoFullName || raw.repoFullName || "Untitled Project";
+
+  return {
+    ...raw,
+    name,
+    repos,
+    repoSource: primary?.repoSource ?? raw.repoSource,
+    repoFullName:
+      raw.repoFullName !== undefined && raw.repoFullName !== ""
+        ? raw.repoFullName
+        : (primary?.repoFullName ?? ""),
+    repoSnapshotPath:
+      raw.repoSnapshotPath !== undefined
+        ? raw.repoSnapshotPath
+        : (primary?.repoSnapshotPath ?? null),
+  };
 }
 
 export async function createWorkspace(
@@ -354,13 +483,39 @@ export async function createWorkspace(
       ? new Date(nowMs + SESSION_COOKIES.ANON_WORKSPACE_TTL_MS).toISOString()
       : null;
 
+  const trimmedRepoFullName = params.repoFullName.trim();
+  const repos: ProjectRepoRef[] = params.repos
+    ? dedupeProjectRepos(params.repos)
+    : trimmedRepoFullName
+      ? [
+          {
+            repoFullName: trimmedRepoFullName,
+            repoSource: params.repoSource,
+            repoSnapshotPath: params.repoSnapshotPath ?? null,
+            addedAt: nowIso,
+          },
+        ]
+      : [];
+
+  const primary = repos[0];
+  const name =
+    params.name?.trim() ||
+    primary?.repoFullName ||
+    trimmedRepoFullName ||
+    "Untitled Project";
+
   const doc: WorkspaceDoc = {
     id,
     ownerType: params.ownerType,
     ownerId: params.ownerId,
-    repoSource: params.repoSource,
-    repoFullName: params.repoFullName,
-    repoSnapshotPath: params.repoSnapshotPath ?? null,
+    name,
+    repos,
+    repoSource: primary?.repoSource ?? params.repoSource,
+    repoFullName: primary?.repoFullName ?? trimmedRepoFullName,
+    repoSnapshotPath:
+      primary !== undefined
+        ? primary.repoSnapshotPath
+        : (params.repoSnapshotPath ?? null),
     activeLens: params.activeLens ?? "balanced",
     latestRunId: null,
     expiresAt,
@@ -377,21 +532,113 @@ export async function updateWorkspaceFields(
   patch: Partial<
     Pick<
       WorkspaceDoc,
-      "repoSnapshotPath" | "activeLens" | "latestRunId" | "repoFullName"
+      | "name"
+      | "repos"
+      | "repoSource"
+      | "repoSnapshotPath"
+      | "activeLens"
+      | "latestRunId"
+      | "repoFullName"
     >
   >,
 ): Promise<WorkspaceDoc> {
   const docPath = `${FIRESTORE_COLLECTIONS.WORKSPACES}/${workspaceId}`;
-  const existing = await readDoc<WorkspaceDoc>(docPath);
-  if (!existing) {
+  const rawExisting = await readDoc<WorkspaceDoc>(docPath);
+  if (!rawExisting) {
     throw new WorkspaceNotFoundError(workspaceId);
   }
+  const existing = normalizeWorkspaceDoc(rawExisting);
 
-  const updated: WorkspaceDoc = {
+  let nextRepos = patch.repos ? dedupeProjectRepos(patch.repos) : existing.repos;
+
+  // Keep primary/matching repo entry aligned when legacy single-repo callers update snapshot fields.
+  if (
+    !patch.repos &&
+    nextRepos.length > 0 &&
+    (patch.repoSnapshotPath !== undefined || patch.repoFullName !== undefined)
+  ) {
+    const targetName = (patch.repoFullName ?? existing.repoFullName)
+      .trim()
+      .toLowerCase();
+    const matchIdx = nextRepos.findIndex(
+      (r) => r.repoFullName.toLowerCase() === targetName,
+    );
+    const idxToUpdate = matchIdx >= 0 ? matchIdx : 0;
+    nextRepos = nextRepos.map((repo, idx) =>
+      idx === idxToUpdate
+        ? {
+            ...repo,
+            repoFullName: patch.repoFullName?.trim() || repo.repoFullName,
+            repoSnapshotPath:
+              patch.repoSnapshotPath !== undefined
+                ? patch.repoSnapshotPath
+                : repo.repoSnapshotPath,
+          }
+        : repo,
+    );
+  }
+
+  let updated: WorkspaceDoc = {
     ...existing,
     ...patch,
+    repos: nextRepos,
     updatedAt: new Date().toISOString(),
   };
+
+  if (patch.repos) {
+    updated = syncPrimaryRepoFields(updated);
+  }
+
+  await writeDoc(docPath, updated);
+  return updated;
+}
+
+/**
+ * Persists `repoSnapshotPath` (and optional `defaultBranch`) onto the single
+ * matching `ProjectRepoRef` (case-insensitive by `repoFullName`) in `repos`,
+ * synchronizing the top-level primary-repo mirror fields ONLY when it is `repos[0]`.
+ *
+ * Re-reads the latest document before writing so concurrent repo indexing does
+ * not clobber another repository's snapshot path or the primary mirror.
+ */
+export async function updateWorkspaceRepoSnapshot(
+  workspaceId: string,
+  repoFullName: string,
+  repoSnapshotPath: string | null,
+  defaultBranch?: string,
+): Promise<WorkspaceDoc> {
+  const docPath = `${FIRESTORE_COLLECTIONS.WORKSPACES}/${workspaceId}`;
+  const rawExisting = await readDoc<WorkspaceDoc>(docPath);
+  if (!rawExisting) {
+    throw new WorkspaceNotFoundError(workspaceId);
+  }
+  const existing = normalizeWorkspaceDoc(rawExisting);
+  const targetKey = repoFullName.trim().toLowerCase();
+  const matchIdx = existing.repos.findIndex(
+    (r) => r.repoFullName.toLowerCase() === targetKey,
+  );
+  if (matchIdx === -1) {
+    throw new ProjectRepoNotFoundError(repoFullName);
+  }
+
+  const nextRepos = existing.repos.map((repo, idx) =>
+    idx === matchIdx
+      ? {
+          ...repo,
+          repoSnapshotPath,
+          ...(defaultBranch?.trim()
+            ? { defaultBranch: defaultBranch.trim() }
+            : {}),
+        }
+      : repo,
+  );
+
+  const updated = syncPrimaryRepoFields({
+    ...existing,
+    repos: nextRepos,
+    updatedAt: new Date().toISOString(),
+  });
+
   await writeDoc(docPath, updated);
   return updated;
 }
@@ -406,12 +653,13 @@ export async function getWorkspaceWithAccessCheck(
   workspaceId: string,
   viewer: WorkspaceViewer,
 ): Promise<WorkspaceDoc> {
-  const doc = await readDoc<WorkspaceDoc>(
+  const rawDoc = await readDoc<WorkspaceDoc>(
     `${FIRESTORE_COLLECTIONS.WORKSPACES}/${workspaceId}`,
   );
-  if (!doc) {
+  if (!rawDoc) {
     throw new WorkspaceNotFoundError(workspaceId);
   }
+  const doc = normalizeWorkspaceDoc(rawDoc);
 
   // Lazy TTL check (Firestore free tier leaves native TTL policies OFF)
   if (doc.expiresAt && Date.parse(doc.expiresAt) < Date.now()) {
@@ -449,14 +697,44 @@ export async function getHydratedWorkspace(
 ): Promise<HydratedWorkspacePayload> {
   const workspace = await getWorkspaceWithAccessCheck(workspaceId, viewer);
 
-  let repoGraph: RepoGraph | null = null;
-  if (workspace.repoSnapshotPath) {
+  const repoGraphsByRepo: Record<string, RepoGraph> = {};
+  const checkedPaths = new Set<string>();
+
+  for (const repo of workspace.repos) {
+    if (!repo.repoSnapshotPath) continue;
+    checkedPaths.add(repo.repoSnapshotPath);
     const snap = await readRepoSnapshotWithTenantCheck(
-      workspace.repoSnapshotPath,
-      workspace,
+      repo.repoSnapshotPath,
+      repo.repoSource,
       viewer,
     );
-    repoGraph = snap?.repoGraph ?? null;
+    if (snap?.repoGraph) {
+      repoGraphsByRepo[repo.repoFullName] = snap.repoGraph;
+    }
+  }
+
+  let repoGraph: RepoGraph | null =
+    (workspace.repoFullName
+      ? repoGraphsByRepo[workspace.repoFullName]
+      : undefined) ??
+    Object.values(repoGraphsByRepo)[0] ??
+    null;
+
+  if (
+    workspace.repoSnapshotPath &&
+    !checkedPaths.has(workspace.repoSnapshotPath)
+  ) {
+    const snap = await readRepoSnapshotWithTenantCheck(
+      workspace.repoSnapshotPath,
+      workspace.repoSource,
+      viewer,
+    );
+    if (snap?.repoGraph) {
+      repoGraph = snap.repoGraph;
+      if (workspace.repoFullName) {
+        repoGraphsByRepo[workspace.repoFullName] = snap.repoGraph;
+      }
+    }
   }
 
   let latestRun: SignalRunDoc | null = null;
@@ -490,10 +768,252 @@ export async function getHydratedWorkspace(
   return {
     workspace,
     repoGraph,
+    repoGraphsByRepo,
     latestRun,
     solutionSetsByClusterId,
     compiledSpecsByClusterId,
   };
+}
+
+// ============================================================================
+// Multi-Repo Project CRUD (Strictly GitHub-Owned `WorkspaceDoc`s)
+// ============================================================================
+
+export interface ProjectRepoSeed {
+  repoFullName: string;
+  repoSource: RepoSource;
+  defaultBranch?: string;
+}
+
+export interface CreateProjectParams {
+  githubUserId: string;
+  name: string;
+  repos?: ProjectRepoSeed[];
+  activeLens?: StrategyLens;
+}
+
+function validateProjectName(rawName: string): string {
+  const trimmed = rawName.trim();
+  if (!trimmed) {
+    throw new ProjectValidationError("Project name must not be empty.");
+  }
+  if (trimmed.length > PROJECT_LIMITS.MAX_PROJECT_NAME_LENGTH) {
+    throw new ProjectValidationError(
+      `Project name must be at most ${PROJECT_LIMITS.MAX_PROJECT_NAME_LENGTH} characters.`,
+    );
+  }
+  return trimmed;
+}
+
+async function assertOwnedGithubProject(
+  projectId: string,
+  githubUserId: string,
+): Promise<ProjectDoc> {
+  const raw = await readDoc<WorkspaceDoc>(
+    `${FIRESTORE_COLLECTIONS.WORKSPACES}/${projectId}`,
+  );
+  if (!raw) {
+    throw new WorkspaceNotFoundError(projectId);
+  }
+  const doc = normalizeWorkspaceDoc(raw);
+  if (doc.ownerType !== "github" || doc.ownerId !== githubUserId) {
+    throw new WorkspaceForbiddenError(
+      "You do not have permission to access this project.",
+    );
+  }
+  return doc;
+}
+
+/** Creates a persistent multi-repo project owned by `githubUserId`. */
+export async function createProject(
+  params: CreateProjectParams,
+): Promise<ProjectDoc> {
+  const name = validateProjectName(params.name);
+  const nowIso = new Date().toISOString();
+
+  const repoRefs = dedupeProjectRepos(
+    (params.repos ?? []).map((repo) => ({
+      repoFullName: repo.repoFullName.trim(),
+      repoSource: repo.repoSource,
+      repoSnapshotPath: null,
+      ...(repo.defaultBranch?.trim()
+        ? { defaultBranch: repo.defaultBranch.trim() }
+        : {}),
+      addedAt: nowIso,
+    })),
+  );
+
+  if (repoRefs.length > PROJECT_LIMITS.MAX_REPOS_PER_PROJECT) {
+    throw new ProjectRepoLimitError(PROJECT_LIMITS.MAX_REPOS_PER_PROJECT);
+  }
+
+  return createWorkspace({
+    id: `prj_${crypto.randomBytes(12).toString("hex")}`,
+    ownerType: "github",
+    ownerId: params.githubUserId,
+    name,
+    repos: repoRefs,
+    repoSource: repoRefs[0]?.repoSource ?? "oauth",
+    repoFullName: repoRefs[0]?.repoFullName ?? "",
+    repoSnapshotPath: null,
+    activeLens: params.activeLens ?? "balanced",
+  });
+}
+
+/**
+ * Lists all `ownerType === "github"` projects owned by `githubUserId`,
+ * using equality-only Firestore filters (no composite index required).
+ */
+export async function listProjectsForUser(
+  githubUserId: string,
+): Promise<ProjectDoc[]> {
+  let docs: ProjectDoc[];
+
+  if (shouldUseMemoryStore()) {
+    const all = await listSubcollectionDocs<WorkspaceDoc>(
+      FIRESTORE_COLLECTIONS.WORKSPACES,
+    );
+    docs = all
+      .filter(
+        (entry) =>
+          entry.data.ownerType === "github" &&
+          entry.data.ownerId === githubUserId,
+      )
+      .map((entry) => normalizeWorkspaceDoc(entry.data));
+  } else {
+    const snap = await getFirestoreClient()
+      .collection(FIRESTORE_COLLECTIONS.WORKSPACES)
+      .where("ownerType", "==", "github")
+      .where("ownerId", "==", githubUserId)
+      .get();
+    docs = snap.docs.map((d) => normalizeWorkspaceDoc(d.data() as WorkspaceDoc));
+  }
+
+  docs.sort((a, b) => {
+    const byUpdated = (b.updatedAt || "").localeCompare(a.updatedAt || "", "en");
+    if (byUpdated !== 0) return byUpdated;
+    const byCreated = (b.createdAt || "").localeCompare(a.createdAt || "", "en");
+    if (byCreated !== 0) return byCreated;
+    return a.id.localeCompare(b.id, "en");
+  });
+
+  return docs;
+}
+
+/** Returns a single project owned by `githubUserId`, else 404/403. */
+export async function getProjectForUser(
+  projectId: string,
+  githubUserId: string,
+): Promise<ProjectDoc> {
+  return assertOwnedGithubProject(projectId, githubUserId);
+}
+
+/** Renames a project owned by `githubUserId`. Demo and foreign docs are rejected. */
+export async function renameProject(
+  projectId: string,
+  githubUserId: string,
+  newName: string,
+): Promise<ProjectDoc> {
+  const name = validateProjectName(newName);
+  const existing = await assertOwnedGithubProject(projectId, githubUserId);
+
+  const updated: ProjectDoc = {
+    ...existing,
+    name,
+    updatedAt: new Date().toISOString(),
+  };
+  await writeDoc(`${FIRESTORE_COLLECTIONS.WORKSPACES}/${projectId}`, updated);
+  return updated;
+}
+
+/** Deletes a project and its `runs`, `solutionSets`, and `compiledSpecs` subcollections. */
+export async function deleteProject(
+  projectId: string,
+  githubUserId: string,
+): Promise<void> {
+  await assertOwnedGithubProject(projectId, githubUserId);
+
+  const basePath = `${FIRESTORE_COLLECTIONS.WORKSPACES}/${projectId}`;
+  await deleteSubcollectionDocs(`${basePath}/${FIRESTORE_COLLECTIONS.RUNS}`);
+  await deleteSubcollectionDocs(
+    `${basePath}/${FIRESTORE_COLLECTIONS.SOLUTION_SETS}`,
+  );
+  await deleteSubcollectionDocs(
+    `${basePath}/${FIRESTORE_COLLECTIONS.COMPILED_SPECS}`,
+  );
+  await deleteSubcollectionDocs(`${basePath}/${FIRESTORE_COLLECTIONS.INBOX}`);
+  await deleteDoc(basePath);
+}
+
+/**
+ * Attaches a repository to a project owned by `githubUserId`.
+ * Deduplicates case-insensitively (idempotent) and enforces `PROJECT_LIMITS.MAX_REPOS_PER_PROJECT`.
+ */
+export async function addRepoToProject(
+  projectId: string,
+  githubUserId: string,
+  repo: ProjectRepoSeed,
+): Promise<ProjectDoc> {
+  const existing = await assertOwnedGithubProject(projectId, githubUserId);
+  const normalizedName = repo.repoFullName.trim();
+  const targetKey = normalizedName.toLowerCase();
+
+  if (existing.repos.some((r) => r.repoFullName.toLowerCase() === targetKey)) {
+    return existing;
+  }
+
+  if (existing.repos.length >= PROJECT_LIMITS.MAX_REPOS_PER_PROJECT) {
+    throw new ProjectRepoLimitError(PROJECT_LIMITS.MAX_REPOS_PER_PROJECT);
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextRef: ProjectRepoRef = {
+    repoFullName: normalizedName,
+    repoSource: repo.repoSource,
+    repoSnapshotPath: null,
+    ...(repo.defaultBranch?.trim()
+      ? { defaultBranch: repo.defaultBranch.trim() }
+      : {}),
+    addedAt: nowIso,
+  };
+
+  const updated = syncPrimaryRepoFields({
+    ...existing,
+    repos: [...existing.repos, nextRef],
+    updatedAt: nowIso,
+  });
+
+  await writeDoc(`${FIRESTORE_COLLECTIONS.WORKSPACES}/${projectId}`, updated);
+  return updated;
+}
+
+/**
+ * Removes a repository (matched case-insensitively by `repoFullName`) from a project
+ * owned by `githubUserId`, updating the primary-repo mirror fields if needed.
+ */
+export async function removeRepoFromProject(
+  projectId: string,
+  githubUserId: string,
+  repoFullName: string,
+): Promise<ProjectDoc> {
+  const existing = await assertOwnedGithubProject(projectId, githubUserId);
+  const targetKey = repoFullName.trim().toLowerCase();
+
+  const nextRepos = existing.repos.filter(
+    (r) => r.repoFullName.toLowerCase() !== targetKey,
+  );
+  if (nextRepos.length === existing.repos.length) {
+    throw new ProjectRepoNotFoundError(repoFullName);
+  }
+
+  const updated = syncPrimaryRepoFields({
+    ...existing,
+    repos: nextRepos,
+    updatedAt: new Date().toISOString(),
+  });
+
+  await writeDoc(`${FIRESTORE_COLLECTIONS.WORKSPACES}/${projectId}`, updated);
+  return updated;
 }
 
 // ============================================================================
@@ -542,15 +1062,30 @@ export async function saveSignalRun(
 /**
  * Deterministic SHA-256 cache key for Stage 4 solution generation:
  * `sha256(repoSnapshotPath + sorted(signalIds) + sorted(mappedModules) + solverVersion)`.
+ *
+ * For multi-repo projects, pass `repoSnapshotPaths` (all indexed snapshot paths)
+ * so re-indexing any repository invalidates the cached solution set while keeping
+ * single-repo fingerprints byte-identical to prior versions.
  */
 export function computeClusterFingerprint(params: {
   repoSnapshotPath: string;
+  repoSnapshotPaths?: string[];
   signalIds: string[];
   mappedModules: string[];
   solverVersion?: string;
 }): string {
+  const sortedSnapshotPaths =
+    params.repoSnapshotPaths && params.repoSnapshotPaths.length > 0
+      ? Array.from(new Set(params.repoSnapshotPaths.filter(Boolean))).sort(
+          (a, b) => a.localeCompare(b, "en"),
+        )
+      : undefined;
+  const includeMulti =
+    sortedSnapshotPaths !== undefined && sortedSnapshotPaths.length > 1;
+
   const canonical = JSON.stringify({
     repoSnapshotPath: params.repoSnapshotPath,
+    ...(includeMulti ? { repoSnapshotPaths: sortedSnapshotPaths } : {}),
     signalIds: Array.from(new Set(params.signalIds)).sort((a, b) =>
       a.localeCompare(b, "en"),
     ),
@@ -646,16 +1181,25 @@ function computeProvisionalEffortE0(mappedModules: string[]): EffortBreakdown {
     }
   }
 
-  const touchesSchemaOrDb = uniqueModules.some((p) =>
+  const stripRepoPrefix = (p: string): string => {
+    const colonIdx = p.indexOf(":");
+    if (colonIdx > 0 && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(p.slice(0, colonIdx))) {
+      return p.slice(colonIdx + 1);
+    }
+    return p;
+  };
+  const relativeModules = uniqueModules.map(stripRepoPrefix);
+
+  const touchesSchemaOrDb = relativeModules.some((p) =>
     SCHEMA_DB_PATH_PATTERNS.some((re) => re.test(p)),
   );
-  const touchesAuthOrBilling = uniqueModules.some((p) =>
+  const touchesAuthOrBilling = relativeModules.some((p) =>
     AUTH_BILLING_MIDDLEWARE_PATH_PATTERNS.some((re) => re.test(p)),
   );
-  const hasFrontend = uniqueModules.some((p) =>
+  const hasFrontend = relativeModules.some((p) =>
     FRONTEND_PATH_PATTERNS.some((re) => re.test(p)),
   );
-  const hasBackend = uniqueModules.some((p) =>
+  const hasBackend = relativeModules.some((p) =>
     BACKEND_PATH_PATTERNS.some((re) => re.test(p)),
   );
   const spansFrontendAndBackend = hasFrontend && hasBackend;
@@ -1170,4 +1714,199 @@ export async function consumeFallbackRateLimit(
     tx.set(globalRef, globalEval.nextDoc);
     return { allowed: true };
   });
+}
+
+// ============================================================================
+// Workspace Feedback Inbox (Sandbox Sources & Webhook Ingestion)
+// ============================================================================
+
+/** Deterministic 24-hex doc ID for idempotent inbox deduplication by provider + externalId. */
+export function deriveInboxItemId(
+  provider: FeedbackSourceProvider,
+  externalId: string,
+): string {
+  return crypto
+    .createHash("sha256")
+    .update(`${provider}:${externalId.trim()}`)
+    .digest("hex")
+    .slice(0, 24);
+}
+
+/** Deterministic per-workspace HMAC webhook token (never stored in plaintext). */
+export function deriveWorkspaceWebhookToken(workspaceId: string): string {
+  const secret =
+    process.env.SESSION_ENCRYPTION_KEY?.trim() ||
+    "signalspec-local-dev-webhook-hmac-key";
+  return crypto
+    .createHmac("sha256", secret)
+    .update(`signalspec:webhook:${workspaceId}`)
+    .digest("hex")
+    .slice(0, 32);
+}
+
+/**
+ * Resolves the owning viewer identity for a workspace after an incoming webhook
+ * has already proven possession of `deriveWorkspaceWebhookToken(workspaceId)`.
+ * Enforces existence, lazy 24h expiry, and non-demo write protection.
+ */
+export async function getWorkspaceViewerForWebhook(
+  workspaceId: string,
+): Promise<WorkspaceViewer> {
+  const rawDoc = await readDoc<WorkspaceDoc>(
+    `${FIRESTORE_COLLECTIONS.WORKSPACES}/${workspaceId}`,
+  );
+  if (!rawDoc) {
+    throw new WorkspaceNotFoundError(workspaceId);
+  }
+  const doc = normalizeWorkspaceDoc(rawDoc);
+  if (doc.expiresAt && Date.parse(doc.expiresAt) < Date.now()) {
+    throw new WorkspaceExpiredError(workspaceId);
+  }
+  if (doc.ownerType === "demo") {
+    throw new WorkspaceForbiddenError("Demo workspace inbox is read-only.");
+  }
+  if (doc.ownerType === "github") {
+    return { githubUserId: doc.ownerId };
+  }
+  return { anonSessionId: doc.ownerId };
+}
+
+function inboxCollectionPath(workspaceId: string): string {
+  return `${FIRESTORE_COLLECTIONS.WORKSPACES}/${workspaceId}/${FIRESTORE_COLLECTIONS.INBOX}`;
+}
+
+function sortInboxNewestFirst(items: InboxFeedbackItem[]): InboxFeedbackItem[] {
+  return [...items].sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
+}
+
+export async function listInboxItems(
+  workspaceId: string,
+  viewer: WorkspaceViewer,
+  options?: { unreadOnly?: boolean },
+): Promise<InboxFeedbackItem[]> {
+  await getWorkspaceWithAccessCheck(workspaceId, viewer);
+  const docs = await listSubcollectionDocs<InboxFeedbackItem>(
+    inboxCollectionPath(workspaceId),
+  );
+  const items = sortInboxNewestFirst(docs.map((d) => d.data));
+  if (options?.unreadOnly) {
+    return items.filter((item) => item.consumedByRunId === null);
+  }
+  return items;
+}
+
+export async function upsertInboxItems(
+  workspaceId: string,
+  viewer: WorkspaceViewer,
+  events: readonly NormalizedSourceEvent[],
+): Promise<{
+  inserted: InboxFeedbackItem[];
+  skippedDuplicates: number;
+  allItems: InboxFeedbackItem[];
+}> {
+  const workspace = await getWorkspaceWithAccessCheck(workspaceId, viewer);
+  if (workspace.ownerType === "demo") {
+    throw new WorkspaceForbiddenError("Demo workspace inbox is read-only.");
+  }
+
+  for (const event of events) {
+    const bytes = Buffer.byteLength(event.text, "utf8");
+    if (bytes > INBOX_LIMITS.MAX_ITEM_TEXT_BYTES) {
+      throw new PayloadTooLargeError(
+        `Inbox feedback item exceeds the ${INBOX_LIMITS.MAX_ITEM_TEXT_BYTES} byte limit.`,
+      );
+    }
+  }
+
+  const colPath = inboxCollectionPath(workspaceId);
+  const existingDocs = await listSubcollectionDocs<InboxFeedbackItem>(colPath);
+  const existingById = new Map<string, InboxFeedbackItem>(
+    existingDocs.map((entry) => [entry.id, entry.data]),
+  );
+
+  const inserted: InboxFeedbackItem[] = [];
+  let skippedDuplicates = 0;
+  const nowBase = Date.now();
+
+  for (let idx = 0; idx < events.length; idx++) {
+    const event = events[idx];
+    const id = deriveInboxItemId(event.provider, event.externalId);
+    if (existingById.has(id)) {
+      skippedDuplicates += 1;
+      continue;
+    }
+
+    if (existingById.size + inserted.length >= INBOX_LIMITS.MAX_ITEMS_PER_WORKSPACE) {
+      throw new PayloadTooLargeError(
+        `Workspace inbox limit of ${INBOX_LIMITS.MAX_ITEMS_PER_WORKSPACE} items reached. Clear or ingest existing items first.`,
+      );
+    }
+
+    const sanitizedText = redactSecrets(event.text.trim());
+    const item: InboxFeedbackItem = {
+      id,
+      workspaceId,
+      provider: event.provider,
+      externalId: event.externalId.trim(),
+      channelName: event.channelName.trim(),
+      text: sanitizedText,
+      authorId: event.authorId,
+      segment: event.segment,
+      sourceLabel: event.sourceLabel.trim(),
+      receivedAt: new Date(nowBase + idx).toISOString(),
+      consumedByRunId: null,
+    };
+
+    await writeDoc(`${colPath}/${id}`, item);
+    existingById.set(id, item);
+    inserted.push(item);
+  }
+
+  return {
+    inserted,
+    skippedDuplicates,
+    allItems: sortInboxNewestFirst(Array.from(existingById.values())),
+  };
+}
+
+export async function markInboxItemsConsumed(
+  workspaceId: string,
+  viewer: WorkspaceViewer,
+  itemIds: readonly string[],
+  runId: string,
+): Promise<number> {
+  const workspace = await getWorkspaceWithAccessCheck(workspaceId, viewer);
+  if (workspace.ownerType === "demo") {
+    throw new WorkspaceForbiddenError("Demo workspace inbox is read-only.");
+  }
+
+  const colPath = inboxCollectionPath(workspaceId);
+  let updated = 0;
+  for (const rawId of itemIds) {
+    const id = rawId.trim();
+    if (!id) continue;
+    const docPath = `${colPath}/${id}`;
+    const existing = await readDoc<InboxFeedbackItem>(docPath);
+    if (!existing || existing.consumedByRunId === runId) continue;
+    await writeDoc(docPath, { ...existing, consumedByRunId: runId });
+    updated += 1;
+  }
+  return updated;
+}
+
+export async function clearInboxItems(
+  workspaceId: string,
+  viewer: WorkspaceViewer,
+): Promise<number> {
+  const workspace = await getWorkspaceWithAccessCheck(workspaceId, viewer);
+  if (workspace.ownerType === "demo") {
+    throw new WorkspaceForbiddenError("Demo workspace inbox is read-only.");
+  }
+
+  const colPath = inboxCollectionPath(workspaceId);
+  const existingDocs = await listSubcollectionDocs<InboxFeedbackItem>(colPath);
+  for (const entry of existingDocs) {
+    await deleteDoc(`${colPath}/${entry.id}`);
+  }
+  return existingDocs.length;
 }

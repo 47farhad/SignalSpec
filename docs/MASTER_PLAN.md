@@ -72,6 +72,7 @@ SignalSpec is built for discerning technical founders and product engineers. The
 - **Design Benchmark:** Linear, Vercel, Raycast, and Stripe Docs. NOT a generic Tailwind SaaS template.
 - **Visual Restraint:**
   - Pick ONE cohesive signature theme (prefer a razor-sharp **Linear-inspired dark-zinc developer aesthetic** `#09090B` / `#111113` with subtle `1px` `rgba(255,255,255,0.08)` hairlines, OR a crisp high-contrast light mode `#FAFAFA` / `#FFFFFF` with `#E4E4E7` borders). Do NOT mix inconsistent surfaces.
+  - **Chosen theme (2026-12-17): "Paper & Ink" light mode.** Warm alabaster canvas `#F7F6F3`, white paper sheets `#FFFFFF` with a soft shadow ring instead of borders, deep ink text `#1C1B19`, semantic tone tokens (`info` / `success` / `warning` / `danger`), and a Newsreader display serif used only for the opportunity title, spec headings and verbatim quotes. Tokens live in `tailwind.config.ts` / `src/app/globals.css`; the full spec (tokens, layout, components, test contracts) is [`WORKSPACE_UI_UX_REDESIGN.md`](WORKSPACE_UI_UX_REDESIGN.md).
   - **ZERO AI slop:** No neon purple/blue gradients, no glowing glassmorphism blobs, no gratuitous emoji clutter, no bloated marketing hero sections.
   - **Typography:** Clean geometric sans (`Inter` / `Geist`) for prose + crisp monospace (`JetBrains Mono` / `Geist Mono`) for file paths, commit SHAs, `[S-04]` citation chips, priority scores, and CLI commands. Strict `tabular-nums` on every score, percentage, and count.
 - **Surgical Semantic Color:** Use color ONLY to carry meaning:
@@ -156,6 +157,7 @@ AI coding agents (Claude Code, Cursor, Windsurf, Linear Agent) have compressed t
   - **Tier 2 (~15k–20k tokens):** Regex-selected high-signal architecture anchors (max 10 files, truncated to 250 lines each): DB schemas (`schema.prisma`, `drizzle/schema.*`, `models.py`, `*.sql`), middleware/auth (`middleware.ts`, `auth.*`, `rbac.*`), billing (`stripe.*`, `billing.*`), and top-level router/API route files.
   - **Tier 3 (Deferred):** Feature implementation code is NEVER loaded in Stage 0; deferred to Stage 4.
 - **Output (`RepoGraph`):** `canonicalManifest`, `moduleMap`, `dataModelSummary`, `architecturalGuardrails`, `productCapabilityMap` (plain-English map of what the product *currently* does vs. does not do), `commitSha`, `indexerVersion`, `tokenCount`.
+- **Multi-Repo Projects:** When `projectId` (or a multi-repo `workspaceId`) is passed, `POST /api/repos/index` indexes ONE attached repository (`repoFullName` / `repoUrl` must already exist in `project.repos` with matching `repoSource`, after owner check), reuses the per-repo snapshot cache (`publicRepoSnapshots/…` or `users/{uid}/repoSnapshots/…`), and persists `repoSnapshotPath` onto that `ProjectRepoRef` (syncing top-level primary mirror fields only when it is `repos[0]`).
 
 ### Stage 1: Feedback Ingestion & Anti-Garbage-In Defenses (`POST /api/signals/run` — SSE)
 1. **Pre-LLM Noise Scrubbing & Secret Redaction (`src/lib/engine/deduper.ts`):**
@@ -193,6 +195,7 @@ AI coding agents (Claude Code, Cursor, Windsurf, Linear Agent) have compressed t
 
 ### Stage 2: Clustering, Mapping, Contradiction Detection & Traceability
 - Groups verified `SignalUnit`s into `OpportunityCluster`s linked to candidate `mappedModules` from Stage 0, tagged with dominant `capabilityRelation` (`bug_in_existing_flow` | `missing_capability` | `user_misunderstanding`).
+- **Multi-Repo Projects:** Stages 1–2 run once ≥1 project repo is indexed, building project-level module/capability context (12k-token budget) and Stage 2 manifest samples (200 paths) split fairly across all indexed repos. Each module is labeled with its `owner/repo`, and `mappedModules` are stored as qualified `owner/repo:path` for multi-repo projects (single-repo projects remain unqualified for backward compatibility).
 - **Explicit Contradiction Detection:** Isolates opposing signal groups within a cluster (`sideALabel`, `sideASignalIds`, `sideBLabel`, `sideBSignalIds`).
 - **Bidirectional Citation Traceability:** Clickable `[S-04]` chips everywhere; hovering shows a verbatim quote popover; clicking opens the Evidence Drawer, highlights the exact `sourceOffset` span, and scrolls directly to it.
 
@@ -216,14 +219,14 @@ $$\text{Priority Score} = \frac{\sum_{i=1}^{N} \left(w_{\text{type}, i}^{(L)} \c
   2. **Verified Effort ($E_1$, badged `Verified`):** Updated once Stage 4 completes using verified `impactedFiles` + `requiresMigration` + `touchesAuthOrBilling`, automatically re-ranking the cluster list.
 
 ### Stage 4: On-Demand Feasible Solution Generator (`POST /api/clusters/[id]/solve` — SSE)
-- Triggered ONLY when a user opens a cluster (cached in Firestore by `sha256(repoSnapshotId + sorted(signalIds) + mappedModules + solverVersion)`).
-- Fetches raw source code of 4–8 `mappedModules` via `RepoProvider.getFilesBatch`.
+- Triggered ONLY when a user opens a cluster (cached in Firestore by `sha256(repoSnapshotId + sorted(signalIds) + mappedModules + solverVersion)`; multi-repo projects also include all sorted indexed `repoSnapshotPaths` so re-indexing any repo invalidates the cache).
+- Fetches raw source code of 4–8 `mappedModules` via `RepoProvider.getFilesBatch` (for multi-repo projects, selects candidates fairly up to 8 total across referenced repos and runs one batched GraphQL call per repo using each repo's `repoSource`, reusing any refreshed OAuth token sequentially; rejects if a mapped module references an unindexed repo).
 - Generates **2–3 concrete `SolutionOption`s**:
   - **Option A — Tactical Patch (Low Blast Radius / Fast Ship):** e.g., *"Patch `src/app/api/invites/route.ts` to add 7-day reusable magic links; no DB migration"* (1–3 real files, low risk, resolves 4/5 self-serve signals `[S-02]`, `[S-07]`, explicitly defers enterprise RBAC `[S-03]`).
   - **Option B — Full Architectural Fix (Medium Blast Radius / Complete):** e.g., *"Add `invite_policy` enum to `workspaces` table + guard in `src/lib/auth/rbac.ts` + settings UI toggle"* (6–8 real files + `[NEW FILE]` migration, resolves both enterprise and self-serve contradictions).
   - **Option C — Config / Guardrail / UX Workaround** *(optional, when applicable)*.
 - **Deterministic File-Path Verification Gate (`src/lib/engine/pathVerifier.ts`):**
-  - Validates EVERY cited file path against Stage 0's `canonicalManifest` unless explicitly tagged `isNewFile: true` (`[NEW FILE]`).
+  - Validates EVERY cited file path against Stage 0's `canonicalManifest` unless explicitly tagged `isNewFile: true` (`[NEW FILE]`). For multi-repo projects, `ImpactedFile.repoFullName?` identifies the target repo (absent = primary repo) and each file is verified and repaired strictly against **its own** repository's `canonicalManifest` (`verifyImpactedPathsAcrossRepos` / `applyPathRepairsAcrossRepos`).
   - Step 1: Deterministic normalization (strip leading `./` or `/`, unique basename match).
   - Step 2: If invalid paths remain, run ONE targeted repair LLM call with top 15 closest manifest paths (Levenshtein + prefix distance).
   - Step 3: Flag any still-invalid path as `unverified: true`.
@@ -251,7 +254,7 @@ $$\text{Priority Score} = \frac{\sum_{i=1}^{N} \left(w_{\text{type}, i}^{(L)} \c
   }
   ```
 - **Live Agent Readiness Score (0–100%):** Option selected (`+25%`) + all impacted paths verified (`+20%`) + resolved Decision Gates (`+40%` proportional, or `+40%` if 0 gates) + verified evidence & acceptance criteria present (`+15%`). Clicking a pill updates Readiness Score and patches Non-Goals, Acceptance Criteria, and Execution Contract instantaneously on the client.
-- **5-Section Compiled Spec:** (1) Problem Statement & Inline `[S-04]` Citations, (2) Selected Solution Architecture & Verified Impacted Files/Symbols, (3) Explicit Scope & Non-Goals, (4) Edge Cases & Failure Modes (`scenario`, `expectedHandling`, `riskLevel`), (5) Testable `Given / When / Then` Acceptance Criteria.
+- **5-Section Compiled Spec:** (1) Problem Statement & Inline `[S-04]` Citations, (2) Selected Solution Architecture & Verified Impacted Files/Symbols, (3) Explicit Scope & Non-Goals, (4) Edge Cases & Failure Modes (`scenario`, `expectedHandling`, `riskLevel`), (5) Testable `Given / When / Then` Acceptance Criteria. When impacted files span more than one repository, both Agent Spec and Engineer Handoff Markdown group them under `### {owner/repo}` headings in first-seen repo order; single-repo output stays byte-identical.
 - **Dual Handoff (Control Plane, Not Cloud Sandboxes):**
   1. **Launch Coding Agent:**
      - 1-Click Copy Executable CLI Command + Download `.claude/specs/<slug>.md`.
@@ -292,7 +295,10 @@ $$\text{Priority Score} = \frac{\sum_{i=1}^{N} \left(w_{\text{type}, i}^{(L)} \c
 Keep every document well under Firestore's 1 MiB limit:
 - `publicRepoSnapshots/{repoKey_sha_indexerVersion}`: `{ repoFullName, commitSha, indexerVersion, canonicalManifest, repoGraph, tokenCount, createdAt }` (shared across public workspaces).
 - `users/{githubUserId}/repoSnapshots/{repoKey_sha_indexerVersion}`: Same shape, strictly scoped to `session.githubUserId`.
-- `workspaces/{workspaceId}`: `{ id, ownerType: "github" | "anon" | "demo", ownerId, repoSource: "public" | "oauth" | "local", repoFullName, repoSnapshotPath, activeLens, expiresAt, createdAt, updatedAt }`.
+- `workspaces/{workspaceId}` *(projects are stored directly as workspace documents, reusing all subcollections unchanged)*: `{ id, ownerType: "github" | "anon" | "demo", ownerId, name, repos: ProjectRepoRef[], repoSource: "public" | "oauth" | "local", repoFullName, repoSnapshotPath, activeLens, latestRunId?, expiresAt, createdAt, updatedAt }`.
+  - Each `ProjectRepoRef` is `{ repoFullName, repoSource, repoSnapshotPath: string | null, defaultBranch?, addedAt }`, capped at `PROJECT_LIMITS.MAX_REPOS_PER_PROJECT` (`5`), deduplicated case-insensitively. `repoSource`, `repoFullName`, and `repoSnapshotPath` mirror `repos[0]` (the primary repo) for backward compatibility; `demo-dub` stays a single-repo read-only demo project. Legacy docs missing `name`/`repos` are normalized on read.
+  - **Multi-repo file identity:** Canonical qualified path format is `owner/repo:path/to/file` (e.g. `acme/api:src/routes/billing.ts`). Unqualified paths (`path/to/file`) refer to the project's primary repo (`src/lib/engine/repoPaths.ts`).
+  - **Project listing query:** `.where("ownerType", "==", "github").where("ownerId", "==", githubUserId)` (equality filters only, no composite index required; sorted in memory by `updatedAt` desc).
 - `workspaces/{workspaceId}/runs/{runId}`: `{ id, scrubbedInputHash, extractorVersion, rawInputTruncated (cap 150 KB), scrubbedBuffer (cap 150 KB), offsetMap, authorDedupVerified, signalUnits, clusters, createdAt }`. *(Reject raw pastes >150 KB with a clear 413 message so documents never approach 1 MiB.)*
 - `workspaces/{workspaceId}/solutionSets/{clusterFingerprint}`: `{ clusterId, repoSnapshotPath, options, decisionGates, baseSpecDraft, createdAt }`.
 - `workspaces/{workspaceId}/compiledSpecs/{clusterId}`: `{ selectedOptionTier, activeGateChoices, readinessScore, markdownSnapshot, updatedAt }`.
@@ -301,19 +307,25 @@ Keep every document well under Firestore's 1 MiB limit:
 ## 11. Complete API Surface & SSE Event Contract
 - **Health & Auth:**
   - `GET /api/healthz` $\to$ `{ status: "ok", timestamp }`
-  - `GET /api/auth/github/login` | `GET /api/auth/github/callback` | `POST /api/auth/github/logout` | `GET /api/auth/me`
+  - `GET /api/auth/github/login` | `GET /api/auth/github/callback` *(defaults to `/projects` when `returnTo` is omitted/unsafe; safe relative redirects preserved)* | `POST /api/auth/github/logout` | `GET /api/auth/me` *(includes `githubOAuthConfigured: boolean` when both `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are set)*
   - `GET /api/repos/private-list`
+  - `GET /api/repos/suggestions?projectId=…&name=…&limit=…` *(401 unauthenticated; paginates `GET /user/repos` with 401 refresh; deterministically ranks via `src/lib/engine/repoSuggester.ts` against project name & existing project repos, excluding already-attached repos; returns `{ suggestions: [{ repo, score, reason }], totalCandidates }`)*
 - **Billing (mock Vertex AI entitlement, test mode — no real processor):**
   - `GET /api/billing/entitlement` $\to$ `{ vertexEntitled, expiresAt? }` | `POST /api/billing/mock-checkout` (`{ cardNumber, expiry, cvc }`; 400 `INVALID_PAYMENT_DETAILS`, 402 `CARD_DECLINED`, 200 sets the encrypted entitlement cookie)
   - LLM routes return `402 VERTEX_PAYMENT_REQUIRED` for `X-LLM-Provider: vertex` without a valid entitlement. See `docs/VERTEX_PAYMENT_PLAN.md`.
+- **Projects CRUD (GitHub-authenticated only; 401 unauthenticated, 403/404 for foreign/demo/anon docs):**
+  - `GET /api/projects` $\to$ `{ projects }` | `POST /api/projects` (`{ name, repos?, activeLens? }`) $\to$ `201 { project }`
+  - `GET /api/projects/[id]` $\to$ `{ project }` | `PATCH /api/projects/[id]` (`{ name }`) $\to$ `{ project }` | `DELETE /api/projects/[id]` $\to$ `{ deleted: true, id }` *(deletes subcollections)*
+  - `POST /api/projects/[id]/repos` (`{ repoSource, repoFullName | repoUrl, defaultBranch? }`; validates public URLs via `GITHUB_PUBLIC_REPO_REGEX`, dedupes, enforces 5-repo cap) $\to$ `{ project }`
+  - `DELETE /api/projects/[id]/repos` (`{ repoFullName }` body or query param) $\to$ `{ project }`
 - **Workspace CRUD:**
   - `POST /api/workspaces` (creates workspace + sets `anonSessionId` cookie if unauthenticated)
-  - `GET /api/workspaces/[id]` (verifies `ownerId` matches GitHub user or `anonSessionId`, or allows read-only access for Path A demo; rejects expired workspaces)
+  - `GET /api/workspaces/[id]` (verifies `ownerId` matches GitHub user or `anonSessionId`, or allows read-only access for Path A demo; rejects expired workspaces; returns `HydratedWorkspacePayload` including `workspace.name`, `workspace.repos`, primary `repoGraph`, and `repoGraphsByRepo: Record<string, RepoGraph>`)
   - `PATCH /api/workspaces/[id]/overrides` (persists signal overrides, cluster merges/splits, active lens, and active Decision Gate choices)
 - **Streaming Pipelines (SSE):**
-  - `POST /api/repos/index` (Stage 0)
-  - `POST /api/signals/run` (Stages 1–2)
-  - `POST /api/clusters/[id]/solve` (Stages 4–5)
+  - `POST /api/repos/index` (Stage 0; multi-repo contract accepts `projectId` / `workspaceId` + `repoFullName` to index one repo of a project)
+  - `POST /api/signals/run` (Stages 1–2; takes project `workspaceId` and operates across all indexed project repos)
+  - `POST /api/clusters/[id]/solve` (Stages 4–5; takes project `workspaceId` and operates across all indexed project repos)
   - **SSE Framing:** `Content-Type: text/event-stream`, `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, `: keep-alive\n\n` every 15s.
   - **Typed SSE Event Union:**
     ```ts

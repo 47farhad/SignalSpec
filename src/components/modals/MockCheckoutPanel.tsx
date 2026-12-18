@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type KeyboardEvent } from 'react';
-import { CircleCheck, FlaskConical } from 'lucide-react';
+import { FlaskConical } from 'lucide-react';
 import { Badge, Button, Input } from '@/components/ui';
 import type { UseVertexEntitlementResult } from '@/hooks/useVertexEntitlement';
 
@@ -16,12 +16,11 @@ export function MockCheckoutPanel({ entitlement }: { entitlement: UseVertexEntit
   if (entitlement.status === 'entitled') {
     return (
       <div className="flex flex-wrap items-center gap-2">
-        <Badge tone="success">
-          <CircleCheck className="size-3" aria-hidden="true" />
+        <Badge tone="success" dot>
           Vertex AI unlocked
         </Badge>
         {entitlement.expiresAt && (
-          <span className="font-mono text-2xs tabular-nums text-fg-subtle">
+          <span className="font-mono text-meta tabular-nums text-fg-subtle">
             expires {new Date(entitlement.expiresAt).toISOString().slice(0, 10)}
           </span>
         )}
@@ -51,16 +50,16 @@ export function MockCheckoutPanel({ entitlement }: { entitlement: UseVertexEntit
 
   return (
     <div className="flex flex-col gap-3" onKeyDown={onKeyDown}>
-      <div role="note" className="flex gap-2.5 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] p-3">
-        <FlaskConical className="mt-0.5 size-3.5 shrink-0 text-amber-300" aria-hidden="true" />
-        <p className="text-xs leading-relaxed text-fg-muted">
-          <span className="font-mono font-medium text-amber-300">TEST MODE</span> · simulated payment — no real charge,
+      <div role="note" className="flex gap-2.5 rounded-xl bg-warning-bg p-3">
+        <FlaskConical className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true" />
+        <p className="text-meta text-fg-muted">
+          <span className="font-mono font-medium text-warning">TEST MODE</span> · simulated payment — no real charge,
           no card data stored. Vertex AI is a paid option; unlock it to use it.
         </p>
       </div>
 
       <div className="flex flex-col gap-2">
-        <label htmlFor="vertex-card-number" className="text-xs font-medium text-fg-muted">
+        <label htmlFor="vertex-card-number" className="text-meta font-medium text-fg">
           Card number
         </label>
         <Input
@@ -77,7 +76,7 @@ export function MockCheckoutPanel({ entitlement }: { entitlement: UseVertexEntit
 
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-2">
-          <label htmlFor="vertex-card-expiry" className="text-xs font-medium text-fg-muted">
+          <label htmlFor="vertex-card-expiry" className="text-meta font-medium text-fg">
             Expiry
           </label>
           <Input
@@ -91,7 +90,7 @@ export function MockCheckoutPanel({ entitlement }: { entitlement: UseVertexEntit
           />
         </div>
         <div className="flex flex-col gap-2">
-          <label htmlFor="vertex-card-cvc" className="text-xs font-medium text-fg-muted">
+          <label htmlFor="vertex-card-cvc" className="text-meta font-medium text-fg">
             CVC
           </label>
           <Input
@@ -109,12 +108,12 @@ export function MockCheckoutPanel({ entitlement }: { entitlement: UseVertexEntit
         </div>
       </div>
 
-      <p role={error ? 'alert' : undefined} className="min-h-4 text-xs text-rose-300">
+      <p role={error ? 'alert' : undefined} className="min-h-4 text-meta text-danger">
         {error}
       </p>
 
       <div className="flex items-center justify-between gap-3">
-        <span className="font-mono text-2xs text-fg-subtle">Test mode · simulated payment — no real charge</span>
+        <span className="text-meta text-fg-subtle">Test mode · simulated payment — no real charge</span>
         <Button size="sm" variant="primary" onClick={() => void pay()} disabled={busy || !ready}>
           Pay (test mode)
         </Button>

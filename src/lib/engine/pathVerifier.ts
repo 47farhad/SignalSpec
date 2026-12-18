@@ -411,3 +411,294 @@ export function applyPathRepairs(
     };
   });
 }
+
+// ============================================================================
+// Multi-Repo Verification & Repair (Each File Verified Against Its Own Repo)
+// ============================================================================
+
+const MULTI_REPO_OWNER_REGEX =
+  /^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$/;
+const MULTI_REPO_NAME_REGEX = /^[A-Za-z0-9_.-]+$/;
+
+function isValidRepoIdentifier(candidate: string): boolean {
+  const parts = candidate.split("/");
+  if (parts.length !== 2) return false;
+  const [owner, repo] = parts;
+  if (!owner || !repo) return false;
+  if (
+    owner === "." ||
+    owner === ".." ||
+    owner.includes("..") ||
+    repo === "." ||
+    repo === ".." ||
+    repo.includes("..")
+  ) {
+    return false;
+  }
+  return MULTI_REPO_OWNER_REGEX.test(owner) && MULTI_REPO_NAME_REGEX.test(repo);
+}
+
+function splitQualifiedPath(rawPath: string): {
+  repoPrefix: string | null;
+  relativePath: string;
+} {
+  let cleaned = rawPath.trim();
+  if (
+    cleaned.length >= 2 &&
+    ((cleaned.startsWith("`") && cleaned.endsWith("`")) ||
+      (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  cleaned = cleaned.replace(/^\[NEW\s+FILE\]\s*[-:]?\s*/i, "");
+
+  const colonIdx = cleaned.indexOf(":");
+  if (colonIdx > 0) {
+    const prefix = cleaned.slice(0, colonIdx).trim();
+    const rest = cleaned.slice(colonIdx + 1).trim();
+    if (isValidRepoIdentifier(prefix) && rest.length > 0) {
+      return { repoPrefix: prefix, relativePath: rest };
+    }
+  }
+  return { repoPrefix: null, relativePath: rawPath };
+}
+
+export interface MultiRepoPathVerificationOptions {
+  /** Per-repository canonical manifests keyed by `"owner/repo"`. */
+  manifestsByRepo: Readonly<Record<string, readonly string[]>>;
+  /** Fallback repository when `ImpactedFile.repoFullName` is absent and path is unqualified. */
+  primaryRepoFullName: string;
+  /** When true, always annotate `repoFullName` on verified files and qualify repair keys. */
+  isMultiRepo?: boolean;
+}
+
+interface RepoManifestEntry {
+  repoFullName: string;
+  manifest: string[];
+  index: ManifestIndex;
+}
+
+function buildRepoManifestLookup(
+  manifestsByRepo: Readonly<Record<string, readonly string[]>>,
+): Map<string, RepoManifestEntry> {
+  const map = new Map<string, RepoManifestEntry>();
+  for (const [repoFullName, rawManifest] of Object.entries(manifestsByRepo)) {
+    const cleanRepo = repoFullName.trim();
+    if (!cleanRepo) continue;
+    const manifest = Array.from(rawManifest);
+    map.set(cleanRepo.toLowerCase(), {
+      repoFullName: cleanRepo,
+      manifest,
+      index: buildManifestIndex(manifest),
+    });
+  }
+  return map;
+}
+
+function resolveFileTargetRepo(
+  file: ImpactedFile,
+  primaryRepoFullName: string,
+): {
+  targetRepoRaw: string;
+  relativeRaw: string;
+  hadExplicitRepo: boolean;
+} {
+  const explicitRepo = file.repoFullName?.trim() || null;
+  const split = splitQualifiedPath(file.path);
+
+  if (explicitRepo) {
+    // Strip a matching `owner/repo:` prefix if the LLM included both `repoFullName` and a qualified path.
+    const matchesExplicit =
+      split.repoPrefix !== null &&
+      split.repoPrefix.toLowerCase() === explicitRepo.toLowerCase();
+    return {
+      targetRepoRaw: explicitRepo,
+      relativeRaw: matchesExplicit ? split.relativePath : file.path,
+      hadExplicitRepo: true,
+    };
+  }
+
+  if (split.repoPrefix) {
+    return {
+      targetRepoRaw: split.repoPrefix,
+      relativeRaw: split.relativePath,
+      hadExplicitRepo: true,
+    };
+  }
+
+  return {
+    targetRepoRaw: primaryRepoFullName.trim(),
+    relativeRaw: file.path,
+    hadExplicitRepo: false,
+  };
+}
+
+/**
+ * Deterministically verifies Stage 4 `impactedFiles` across multiple repositories.
+ * Each file is validated strictly against ITS OWN repository's `canonicalManifest`
+ * (absent `repoFullName` defaults to `primaryRepoFullName`). The `[NEW FILE]` rule
+ * is unchanged (`isNewFile: true` is normalized and marked verified).
+ */
+export function verifyImpactedPathsAcrossRepos(
+  files: ImpactedFile[],
+  options: MultiRepoPathVerificationOptions,
+): PathVerificationResult {
+  const lookup = buildRepoManifestLookup(options.manifestsByRepo);
+  const multiRepo = options.isMultiRepo ?? lookup.size > 1;
+  const invalidPathsNeedingRepair: PathVerificationResult["invalidPathsNeedingRepair"] =
+    [];
+
+  const verifiedFiles: ImpactedFile[] = files.map((file) => {
+    const { targetRepoRaw, relativeRaw, hadExplicitRepo } =
+      resolveFileTargetRepo(file, options.primaryRepoFullName);
+    const entry = targetRepoRaw
+      ? lookup.get(targetRepoRaw.toLowerCase())
+      : undefined;
+    const resolvedRepo = entry?.repoFullName ?? targetRepoRaw;
+    const attachRepo =
+      Boolean(resolvedRepo) && (multiRepo || hadExplicitRepo);
+
+    if (file.isNewFile) {
+      const norm = normalizeRepoPath(relativeRaw);
+      const updated: ImpactedFile = {
+        ...file,
+        ...(attachRepo ? { repoFullName: resolvedRepo } : {}),
+        path: norm,
+        unverified: false,
+      };
+      if (norm !== relativeRaw) {
+        updated.normalizedFrom = file.normalizedFrom ?? relativeRaw;
+      }
+      return updated;
+    }
+
+    if (!entry) {
+      const norm = normalizeRepoPath(relativeRaw);
+      const originalKey =
+        multiRepo && resolvedRepo ? `${resolvedRepo}:${relativeRaw}` : relativeRaw;
+      invalidPathsNeedingRepair.push({
+        originalPath: originalKey,
+        candidates: [],
+        ...(resolvedRepo ? { repoFullName: resolvedRepo } : {}),
+      });
+      const unverifiedFile: ImpactedFile = {
+        ...file,
+        ...(attachRepo ? { repoFullName: resolvedRepo } : {}),
+        path: norm,
+        unverified: true,
+      };
+      if (norm !== relativeRaw) {
+        unverifiedFile.normalizedFrom = file.normalizedFrom ?? relativeRaw;
+      }
+      return unverifiedFile;
+    }
+
+    const singleResult = verifyImpactedPaths(
+      [{ ...file, path: relativeRaw }],
+      entry.manifest,
+    );
+    const checked = singleResult.verifiedFiles[0];
+    const annotated: ImpactedFile = {
+      ...checked,
+      ...(attachRepo ? { repoFullName: entry.repoFullName } : {}),
+    };
+
+    if (singleResult.invalidPathsNeedingRepair.length > 0) {
+      const inv = singleResult.invalidPathsNeedingRepair[0];
+      invalidPathsNeedingRepair.push({
+        originalPath: multiRepo
+          ? `${entry.repoFullName}:${inv.originalPath}`
+          : inv.originalPath,
+        candidates: multiRepo
+          ? inv.candidates.map((c) => `${entry.repoFullName}:${c}`)
+          : inv.candidates,
+        repoFullName: entry.repoFullName,
+      });
+    }
+
+    return annotated;
+  });
+
+  return {
+    verifiedFiles,
+    invalidPathsNeedingRepair,
+    allVerified: invalidPathsNeedingRepair.length === 0,
+  };
+}
+
+/**
+ * Applies a 1-shot LLM path repair map across multiple repositories.
+ * Each proposed repair is strictly validated against that file's OWN repository
+ * manifest; cross-repo substitutions and hallucinated paths stay `unverified: true`.
+ */
+export function applyPathRepairsAcrossRepos(
+  files: ImpactedFile[],
+  options: MultiRepoPathVerificationOptions,
+  repairMap: Record<string, string>,
+): ImpactedFile[] {
+  const lookup = buildRepoManifestLookup(options.manifestsByRepo);
+
+  return files.map((file) => {
+    if (file.isNewFile || !file.unverified) {
+      return { ...file };
+    }
+
+    const { targetRepoRaw, relativeRaw } = resolveFileTargetRepo(
+      file,
+      options.primaryRepoFullName,
+    );
+    const entry = targetRepoRaw
+      ? lookup.get(targetRepoRaw.toLowerCase())
+      : undefined;
+    if (!entry) {
+      return { ...file, unverified: true };
+    }
+
+    const normRel = normalizeRepoPath(relativeRaw);
+    const lookupKeys = [
+      file.normalizedFrom ? `${entry.repoFullName}:${file.normalizedFrom}` : null,
+      `${entry.repoFullName}:${relativeRaw}`,
+      `${entry.repoFullName}:${normRel}`,
+      file.normalizedFrom,
+      relativeRaw,
+      normRel,
+    ].filter((k): k is string => Boolean(k));
+
+    let proposed: string | undefined;
+    for (const key of lookupKeys) {
+      if (Object.prototype.hasOwnProperty.call(repairMap, key)) {
+        proposed = repairMap[key];
+        break;
+      }
+    }
+
+    if (!proposed) {
+      return { ...file, unverified: true };
+    }
+
+    const splitProposed = splitQualifiedPath(proposed);
+    // Reject repairs that attempt to point to a different repository
+    if (
+      splitProposed.repoPrefix &&
+      splitProposed.repoPrefix.toLowerCase() !==
+        entry.repoFullName.toLowerCase()
+    ) {
+      return { ...file, unverified: true };
+    }
+
+    const normProposed = normalizeRepoPath(splitProposed.relativePath);
+    const canonicalMatch = entry.index.exactNormalizedMap.get(normProposed);
+    if (canonicalMatch !== undefined) {
+      return {
+        ...file,
+        repoFullName: entry.repoFullName,
+        path: canonicalMatch,
+        unverified: false,
+        normalizedFrom: file.normalizedFrom ?? relativeRaw,
+      };
+    }
+
+    return { ...file, unverified: true };
+  });
+}

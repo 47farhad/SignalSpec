@@ -27,13 +27,17 @@ Stage 5  Interactive spec compiler (Decision Gates → Readiness %)    pure clie
 
 Key invariants: LLMs never compute scores or quote offsets (deterministic code does); every quote must be an exact substring of the scrubbed input; every cited file path must exist in the repo manifest (or be tagged `[NEW FILE]`); private source code is never persisted.
 
-## Three entry paths
+## Entry paths & routes
 
-| Path | What | Needs |
-| :-- | :-- | :-- |
-| **A** | Pre-indexed `dubinc/dub` demo workspace (`/workspace/demo-dub`) | nothing |
-| **B** | Any public GitHub repo | BYOK LLM key (+ server `GITHUB_PUBLIC_PAT`) |
-| **C** | Private repos via GitHub App user-to-server OAuth | GitHub App + BYOK key |
+- **Sign in with GitHub → multi-repo projects (`/projects`)**: authenticate with the GitHub App (`/api/auth/github/login`), create a project grouping up to 5 repositories (`oauth` or public URLs), index each repo, ingest customer feedback at the project level, triage prioritized issues across repos, and solve into per-repo specs and GitHub issues.
+- **Demo project (`/projects/demo-dub?entry=demo`)**: pre-indexed `dubinc/dub` workspace with zero sign-in or API keys required (legacy `/workspace/[id]` links redirect to `/projects/[id]`).
+
+| Route | Purpose |
+| :-- | :-- |
+| `/` | Landing page with GitHub sign-in and demo entry |
+| `/projects` | Redirects to most recent project, or creates first project |
+| `/projects/[projectId]` | Project overview, setup checklist, prioritized issues rail |
+| `/projects/[projectId]/issues/[issueId]` | 4-chapter issue detail (Issue → Approach → Decisions → Ship) |
 
 BYOK = bring your own Anthropic / Gemini / OpenAI key, kept only in browser `sessionStorage` and sent per request. Consumer `claude.ai` OAuth tokens are never accepted.
 
@@ -45,14 +49,14 @@ Next.js 15 (App Router, `output: 'standalone'`) · React 19 · TypeScript strict
 
 ```
 src/
-  app/                  layout, landing page, workspace/[id] page, api/* routes
-  components/           ui/ (design system), landing/, workspace/, evidence/, handoff/, modals/
-  hooks/                useSSEStream, useBYOKKeys, useWorkspaceState
-  data/                 demoDubWorkspace.ts (Path A fixture)
+  app/                  layout, landing page, projects/** routes, api/* routes
+  components/           ui/ (design system), landing/, projects/, workspace/, evidence/, handoff/, modals/
+  hooks/                useProjects, useWorkspaceState, useSSEStream, useBYOKKeys
+  data/                 demoDubWorkspace.ts (demo fixture)
   types/signalspec.ts   frozen shared domain, SSE and Firestore contracts
   lib/
     constants.ts        lens weights, effort brackets, readiness weights, limits
-    engine/             deduper, verifier, scorer, pathVerifier, compiler (pure, deterministic)
+    engine/             deduper, verifier, scorer, pathVerifier, compiler, repoPaths, repoSuggester (pure, deterministic)
     repo/               tierSelector, github (REST+GraphQL), local
     llm/                structuredClient (BYOK), prompts (XML fencing), sse
     db/firestore.ts     persistence, tenant isolation, rate limits

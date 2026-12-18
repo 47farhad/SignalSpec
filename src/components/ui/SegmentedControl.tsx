@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { cn } from './cn';
 
 export interface SegmentedOption<T extends string> {
@@ -8,6 +8,8 @@ export interface SegmentedOption<T extends string> {
   label: ReactNode;
   /** Optional count / score rendered as a tabular-nums badge. */
   badge?: number | string;
+  /** Optional caption under the label, wired via `aria-describedby` (the accessible name stays the label). */
+  description?: ReactNode;
   disabled?: boolean;
 }
 
@@ -16,7 +18,7 @@ export interface SegmentedControlProps<T extends string> {
   value: T;
   onChange: (value: T) => void;
   'aria-label': string;
-  size?: 'sm' | 'md';
+  size?: 'sm' | 'md' | 'lg';
   /** Stretch segments to fill the container width. */
   fullWidth?: boolean;
   className?: string;
@@ -36,6 +38,7 @@ export function SegmentedControl<T extends string>({
   className,
 }: SegmentedControlProps<T>) {
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
+  const baseId = useId();
   const enabled = options.map((o, i) => (o.disabled ? -1 : i)).filter((i) => i >= 0);
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -58,13 +61,14 @@ export function SegmentedControl<T extends string>({
       aria-label={ariaLabel}
       onKeyDown={onKeyDown}
       className={cn(
-        'inline-flex items-center gap-0.5 rounded-lg border border-line bg-canvas p-0.5',
+        'inline-flex items-center gap-0.5 rounded-lg bg-surface-hover p-0.5',
         fullWidth && 'flex w-full',
         className,
       )}
     >
       {options.map((option, i) => {
         const selected = option.value === value;
+        const descriptionId = option.description ? `${baseId}-${i}-desc` : undefined;
         return (
           <button
             key={option.value}
@@ -74,24 +78,31 @@ export function SegmentedControl<T extends string>({
             type="button"
             role="radio"
             aria-checked={selected}
+            aria-describedby={descriptionId}
             disabled={option.disabled}
             tabIndex={selected ? 0 : -1}
             onClick={() => onChange(option.value)}
             className={cn(
-              'focus-ring inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors duration-150 disabled:pointer-events-none disabled:opacity-40',
-              size === 'sm' ? 'h-6 px-2 text-xs' : 'h-7 px-3 text-[13px]',
+              'focus-ring inline-flex items-center gap-1.5 rounded-md font-medium transition-[background-color,color,box-shadow] duration-150 disabled:pointer-events-none disabled:opacity-40',
+              size === 'sm' && 'h-6 justify-center whitespace-nowrap px-2 text-meta',
+              size === 'md' && 'h-7 justify-center whitespace-nowrap px-3 text-[13px]',
+              size === 'lg' && 'min-h-14 flex-col items-start justify-center px-4 py-2.5 text-left text-[13px]',
               fullWidth && 'flex-1',
-              selected
-                ? 'bg-surface-hover text-fg shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)]'
-                : 'text-fg-subtle hover:text-fg-muted',
+              selected ? 'bg-surface text-fg shadow-paper' : 'text-fg-muted hover:text-fg',
             )}
           >
             {option.label}
+            {option.description && (
+              // aria-hidden keeps it out of the radio's name; aria-describedby still exposes it as the description.
+              <span id={descriptionId} aria-hidden="true" className="text-meta font-normal text-fg-subtle">
+                {option.description}
+              </span>
+            )}
             {option.badge !== undefined && (
               <span
                 className={cn(
                   'rounded px-1 font-mono text-2xs tabular-nums',
-                  selected ? 'bg-sky-400/15 text-sky-300' : 'bg-white/[0.04] text-fg-subtle',
+                  selected ? 'bg-info-bg text-info' : 'bg-surface-sunken text-fg-subtle',
                 )}
               >
                 {option.badge}

@@ -229,6 +229,57 @@ function formatImpactedFileLine(file: ImpactedFile): string {
   return `- \`${file.path}\` ${badge} (${file.changeType}): ${file.changeSummary}${symbols}`;
 }
 
+interface ImpactedFileRepoGroup {
+  repoLabel: string;
+  files: ImpactedFile[];
+}
+
+function groupImpactedFilesByRepo(
+  impactedFiles: ImpactedFile[],
+  primaryRepoFullName?: string,
+): ImpactedFileRepoGroup[] {
+  const primary = primaryRepoFullName?.trim() || "";
+  const groupsByKey = new Map<string, ImpactedFileRepoGroup>();
+  const ordered: ImpactedFileRepoGroup[] = [];
+
+  for (const file of impactedFiles) {
+    const label = file.repoFullName?.trim() || primary || "Primary repository";
+    const key = label.toLowerCase();
+    let group = groupsByKey.get(key);
+    if (!group) {
+      group = { repoLabel: label, files: [] };
+      groupsByKey.set(key, group);
+      ordered.push(group);
+    }
+    group.files.push(file);
+  }
+
+  return ordered;
+}
+
+function appendImpactedFileLines(
+  lines: string[],
+  impactedFiles: ImpactedFile[],
+  primaryRepoFullName?: string,
+): void {
+  const groups = groupImpactedFilesByRepo(impactedFiles, primaryRepoFullName);
+  if (groups.length <= 1) {
+    for (const file of impactedFiles) {
+      lines.push(formatImpactedFileLine(file));
+    }
+    lines.push("");
+    return;
+  }
+
+  for (const group of groups) {
+    lines.push(`### ${group.repoLabel}`, "");
+    for (const file of group.files) {
+      lines.push(formatImpactedFileLine(file));
+    }
+    lines.push("");
+  }
+}
+
 function formatSolutionArchitectureNarrative(
   selectedOption: SolutionOption | null
 ): string {
@@ -268,6 +319,7 @@ function renderAgentSpecMarkdown(params: {
   activeGateChoices: Record<string, DecisionChoice>;
   readiness: AgentReadinessBreakdown;
   sections: CompiledSpecSections;
+  repoFullName?: string;
 }): string {
   const {
     cluster,
@@ -278,6 +330,7 @@ function renderAgentSpecMarkdown(params: {
     activeGateChoices,
     readiness,
     sections,
+    repoFullName,
   } = params;
 
   const lines: string[] = [
@@ -315,10 +368,7 @@ function renderAgentSpecMarkdown(params: {
 
   if (sections.impactedFiles.length > 0) {
     lines.push("### Impacted Files & Symbols", "");
-    for (const file of sections.impactedFiles) {
-      lines.push(formatImpactedFileLine(file));
-    }
-    lines.push("");
+    appendImpactedFileLines(lines, sections.impactedFiles, repoFullName);
   }
 
   // Section 3
@@ -410,6 +460,7 @@ function renderEngineerHandoffMarkdown(params: {
   activeGateChoices: Record<string, DecisionChoice>;
   readiness: AgentReadinessBreakdown;
   sections: CompiledSpecSections;
+  repoFullName?: string;
 }): string {
   const {
     cluster,
@@ -419,6 +470,7 @@ function renderEngineerHandoffMarkdown(params: {
     activeGateChoices,
     readiness,
     sections,
+    repoFullName,
   } = params;
 
   const lines: string[] = [
@@ -452,10 +504,7 @@ function renderEngineerHandoffMarkdown(params: {
       ""
     );
     if (sections.impactedFiles.length > 0) {
-      for (const file of sections.impactedFiles) {
-        lines.push(formatImpactedFileLine(file));
-      }
-      lines.push("");
+      appendImpactedFileLines(lines, sections.impactedFiles, repoFullName);
     }
   } else {
     lines.push("_No solution option selected yet._", "");
@@ -650,6 +699,7 @@ export function compileInteractiveSpec(params: {
     activeGateChoices,
     readiness,
     sections,
+    repoFullName,
   });
 
   const engineerHandoffMarkdown = renderEngineerHandoffMarkdown({
@@ -660,6 +710,7 @@ export function compileInteractiveSpec(params: {
     activeGateChoices,
     readiness,
     sections,
+    repoFullName,
   });
 
   const githubIssueUrl = repoFullName

@@ -4,7 +4,39 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { ClusterMutationAction, SignalUnit, SignalUserOverrides, StrategyLens } from '@/types/signalspec';
 import { createDemoDubWorkspaceSnapshot } from '@/data/demoDubWorkspace';
 import { applyClusterMutations, computeProvisionalEffort, deduplicateSignals, getEffectiveSignal, rankClusters } from '@/lib/engine';
+import { ProjectsContext, type ProjectsContextValue } from '@/hooks/useProjects';
 import { WorkspaceShell } from '@/components/workspace/WorkspaceShell';
+
+// ---------------------------------------------------------------------------
+// In-memory router: the selected issue lives in the URL (`/projects/demo-dub/issues/CL-03`)
+// ---------------------------------------------------------------------------
+
+const route = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  let state: { issueId?: string; search: string } = { search: '' };
+  return {
+    push: undefined as unknown as ReturnType<typeof vi.fn>,
+    get: () => state,
+    set(next: { issueId?: string; search?: string }) {
+      state = { search: '', ...next };
+      listeners.forEach((listener) => listener());
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+});
+
+vi.mock('next/navigation', async () => {
+  const { useSyncExternalStore } = await import('react');
+  route.push = vi.fn((url: string) => route.set({ issueId: /\/issues\/([^/?]+)/.exec(url)?.[1] }));
+  return {
+    useRouter: () => ({ push: route.push, replace: route.push }),
+    useParams: () => useSyncExternalStore(route.subscribe, route.get),
+    useSearchParams: () => new URLSearchParams(useSyncExternalStore(route.subscribe, route.get).search),
+  };
+});
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -13,6 +45,7 @@ import { WorkspaceShell } from '@/components/workspace/WorkspaceShell';
 const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>();
 
 beforeEach(() => {
+  route.set({ issueId: 'CL-03' });
   fetchMock.mockReset();
   fetchMock.mockImplementation(async () => Response.json({ localBridgeEnabled: false }));
   vi.stubGlobal('fetch', fetchMock);
@@ -24,16 +57,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** Mounts the full shell on the Path A snapshot and lets the handoff panel's `/api/auth/me` probe settle. */
-async function mountShell(entryMode?: string) {
-  const view = render(<WorkspaceShell workspaceId="demo-dub" initialData={createDemoDubWorkspaceSnapshot()} entryMode={entryMode} />);
+/** Mounts the full shell on the Path A snapshot (CL-03 open, like the top-ranked issue) and lets the handoff panel's `/api/auth/me` probe settle. */
+async function mountShell(entryMode?: string, issueId: string | null = 'CL-03') {
+  route.set({ issueId: issueId ?? undefined, search: entryMode ? `entry=${entryMode}` : '' });
+  const view = render(<WorkspaceShell projectId="demo-dub" initialData={createDemoDubWorkspaceSnapshot()} />);
   await waitFor(() => expect(screen.queryByText(/Checking Local Agent Bridge/)).not.toBeInTheDocument());
   return view;
 }
 
 const press = (key: string) => fireEvent.keyDown(window, { key });
 const signalsPill = () => screen.getByText(/\bsignals\b/, { selector: 'header span' });
-const queue = () => screen.getByRole('region', { name: 'Prioritized opportunity queue' });
+const queue = () => screen.getByRole('region', { name: 'Prioritized issues' });
 const queueItem = (clusterId: string) => {
   const item = queue().querySelector<HTMLElement>(`li[data-cluster-id="${clusterId}"]`);
   if (!item) throw new Error(`Cluster ${clusterId} is not in the queue`);
@@ -70,7 +104,7 @@ describe('strategy lens re-ranking', () => {
     expect(lensRadio(/Balanced/)).toBeChecked();
     expect(queueOrder()[0]).toBe('CL-03');
     expect(rankOf('CL-03')).toBe('#1');
-    expect(screen.getByText('4 clusters')).toBeInTheDocument();
+    expect(screen.getByText('4 issues')).toBeInTheDocument();
   });
 
   it('re-ranks instantly on click and on the 1 / 2 / 3 shortcuts with zero extra network calls', async () => {
@@ -183,7 +217,7 @@ describe('cluster overrides', () => {
 
     expect(queueOrder()).toHaveLength(3);
     expect(queueOrder()).not.toContain('CL-04');
-    expect(screen.getByText('3 clusters')).toBeInTheDocument();
+    expect(screen.getByText('3 issues')).toBeInTheDocument();
 
     // CL-03 absorbs CL-04's 5 signals (6 + 5 = 11): 5 chips on the card + "+6" overflow, merge badge in the detail header.
     const target = queueItem('CL-03');
@@ -211,7 +245,7 @@ describe('cluster overrides', () => {
     fireEvent.click(within(card).getByRole('button', { name: /Split 2 signals out/ }));
 
     expect(queueOrder()).toHaveLength(5);
-    expect(screen.getByText('5 clusters')).toBeInTheDocument();
+    expect(screen.getByText('5 issues')).toBeInTheDocument();
     const created = within(queue()).getByRole('heading', { level: 3, name: 'CSV import error reporting' }).closest('li')!;
     expect(within(created).getByRole('button', { name: '[S-12]' })).toBeInTheDocument();
     expect(within(created).getByRole('button', { name: '[S-13]' })).toBeInTheDocument();
@@ -488,7 +522,8 @@ describe('Path A onboarding replay', () => {
 
   it('auto-completes after 2.5s', async () => {
     vi.useFakeTimers();
-    render(<WorkspaceShell workspaceId="demo-dub" initialData={createDemoDubWorkspaceSnapshot()} entryMode="demo" />);
+    route.set({ issueId: 'CL-03', search: 'entry=demo' });
+    render(<WorkspaceShell projectId="demo-dub" initialData={createDemoDubWorkspaceSnapshot()} />);
     expect(replay()).toBeInTheDocument();
 
     await act(async () => {
@@ -500,5 +535,80 @@ describe('Path A onboarding replay', () => {
       vi.advanceTimersByTime(200);
     });
     expect(replay()).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6 · Project routing, repo context and per-repo gating
+// ---------------------------------------------------------------------------
+
+describe('project routing', () => {
+  it('selects an issue by pushing its URL and keeps the demo name as the h1 only on the overview', async () => {
+    await mountShell(undefined, null);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('dubinc/dub');
+    expect(screen.getByText('Select an issue to solve it.')).toBeInTheDocument();
+    expect(screen.getByText('Press 1 / 2 / 3 to re-rank issues by strategy lens.')).toBeInTheDocument();
+
+    selectCluster('CL-01');
+    expect(route.push).toHaveBeenCalledWith('/projects/demo-dub/issues/CL-01');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(createDemoDubWorkspaceSnapshot().latestRun!.clusters[0].title);
+    expect(screen.getByText(/^Issue #\d+ · Balanced$/)).toBeInTheDocument();
+    expect(within(screen.getByRole('navigation', { name: 'Project steps' })).getByRole('button', { name: 'Issue' })).toBeInTheDocument();
+  });
+
+  it('explains an issue id that no longer exists and links back to the list', async () => {
+    await mountShell(undefined, 'CL-99');
+    expect(screen.getByText('This issue changed after new feedback was added.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to issues' })).toHaveAttribute('href', '/projects/demo-dub');
+  });
+
+  it('steps through issues in rank order with j / k, but not while typing', async () => {
+    await mountShell();
+    const order = queueOrder();
+    press('j');
+    expect(route.push).toHaveBeenLastCalledWith(`/projects/demo-dub/issues/${order[1]}`);
+    press('k');
+    expect(route.push).toHaveBeenLastCalledWith(`/projects/demo-dub/issues/${order[0]}`);
+
+    selectCluster(order[0]!);
+    fireEvent.click(within(queueItem(order[0]!)).getByRole('button', { name: /Edit \/ Override/ }));
+    const calls = route.push.mock.calls.length;
+    fireEvent.keyDown(screen.getByLabelText('Add module path'), { key: 'j' });
+    expect(route.push.mock.calls).toHaveLength(calls);
+  });
+
+  it('shows repo context on the card and in the issue\'s Touches line', async () => {
+    await mountShell();
+    expect(within(queueItem('CL-03')).getAllByTitle('dubinc/dub').length).toBeGreaterThan(0);
+    const touches = screen.getByText('Touches').parentElement!;
+    expect(within(touches).getAllByText('dub').length).toBeGreaterThan(0);
+  });
+
+  it('blocks Solve until every repo the issue touches is indexed', async () => {
+    const snapshot = createDemoDubWorkspaceSnapshot();
+    snapshot.workspace.ownerType = 'github';
+    delete snapshot.solutionSetsByClusterId['CL-03'];
+    snapshot.workspace.repos.push({ repoFullName: 'acme/api', repoSource: 'oauth', repoSnapshotPath: null, addedAt: '2026-01-01T00:00:00.000Z' });
+    snapshot.latestRun!.clusters.find((c) => c.id === 'CL-03')!.mappedModules.push('acme/api:src/jobs/invoice.ts');
+    const projects = {
+      auth: { status: 'ready', me: { authenticated: true, localBridgeEnabled: false, githubOAuthConfigured: true } },
+      projects: { status: 'ready', items: [] },
+      indexRuns: {},
+      hasCredentials: true,
+      repoGraphTarget: null,
+      closeRepoGraph: vi.fn(),
+      openSettings: vi.fn(),
+    } as unknown as ProjectsContextValue;
+
+    render(
+      <ProjectsContext.Provider value={projects}>
+        <WorkspaceShell projectId="demo-dub" initialData={snapshot} />
+      </ProjectsContext.Provider>,
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Solve this issue' })).toBeDisabled());
+    expect(screen.getByText('Index acme/api first.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^2 repos$/ }));
+    expect(projects.openSettings).toHaveBeenCalledWith('demo-dub');
   });
 });

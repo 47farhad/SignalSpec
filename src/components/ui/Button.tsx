@@ -5,23 +5,23 @@ export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonSize = 'sm' | 'md' | 'lg';
 
 const VARIANTS: Record<ButtonVariant, string> = {
-  primary: 'bg-fg text-canvas hover:bg-white/85 disabled:bg-fg/40',
-  secondary:
-    'border border-line bg-surface-raised text-fg hover:border-line-strong hover:bg-surface-hover',
+  primary:
+    'bg-fg text-white shadow-[0_1px_0_rgba(255,255,255,0.12)_inset] hover:bg-fg/90 active:bg-fg disabled:bg-fg/30',
+  secondary: 'bg-surface text-fg shadow-paper hover:bg-surface-raised hover:shadow-raised',
   ghost: 'text-fg-muted hover:bg-surface-hover hover:text-fg',
-  danger: 'border border-rose-400/25 bg-rose-400/10 text-rose-300 hover:bg-rose-400/15',
+  danger: 'text-danger hover:bg-danger-bg',
 };
 
 const SIZES: Record<ButtonSize, string> = {
-  sm: 'h-7 gap-1.5 rounded-md px-2.5 text-xs',
+  sm: 'h-7 gap-1.5 rounded-md px-2.5 text-meta',
   md: 'h-8 gap-2 rounded-md px-3 text-[13px]',
-  lg: 'h-10 gap-2 rounded-lg px-4 text-sm',
+  lg: 'h-10 gap-2 rounded-lg px-4 text-body',
 };
 
 /** Shared class builder so `next/link` CTAs can look identical to buttons. */
 export function buttonClasses(variant: ButtonVariant = 'secondary', size: ButtonSize = 'md'): string {
   return cn(
-    'focus-ring inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap font-medium transition-colors duration-150 disabled:pointer-events-none disabled:opacity-50',
+    'focus-ring inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap font-medium transition-[background-color,color,box-shadow] duration-150 disabled:pointer-events-none disabled:opacity-50',
     VARIANTS[variant],
     SIZES[size],
   );

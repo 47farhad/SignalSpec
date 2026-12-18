@@ -4,9 +4,9 @@ export type ProgressTone = 'neutral' | 'info' | 'success' | 'warning';
 
 const FILLS: Record<ProgressTone, string> = {
   neutral: 'bg-fg',
-  info: 'bg-sky-400',
-  success: 'bg-emerald-400',
-  warning: 'bg-amber-400',
+  info: 'bg-info-solid',
+  success: 'bg-success-solid',
+  warning: 'bg-warning-solid',
 };
 
 export interface ProgressBarProps {
@@ -34,7 +34,7 @@ export function ProgressBar({
   return (
     <div className={cn('flex flex-col gap-1.5', className)}>
       {(label || showValue) && (
-        <div className="flex items-center justify-between gap-3 text-xs">
+        <div className="flex items-center justify-between gap-3 text-meta">
           {label && <span className="text-fg-muted">{label}</span>}
           {showValue && !indeterminate && (
             <span className="font-mono tabular-nums text-fg">{Math.round(pct)}%</span>
@@ -47,7 +47,7 @@ export function ProgressBar({
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={indeterminate ? undefined : Math.round(pct)}
-        className="relative h-1 w-full overflow-hidden rounded-full bg-white/[0.06]"
+        className="relative h-1.5 w-full overflow-hidden rounded-full bg-surface-hover"
       >
         <div
           className={cn(

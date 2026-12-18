@@ -78,6 +78,23 @@ export type EffortStage = "provisional" | "verified";
 /** Kind of modification proposed for a file in a Stage 4 solution option. */
 export type ImpactedFileChangeType = "modify" | "create" | "config";
 
+/**
+ * Canonical file identifier in a multi-repo project: `owner/repo:path/to/file`.
+ * An unqualified path (`path/to/file`) refers to the project's primary repository
+ * for backward compatibility with single-repo workspaces and the `dubinc/dub` demo.
+ */
+export type QualifiedRepoPath = string;
+
+/** Result of parsing a potentially qualified multi-repo path. */
+export interface ParsedRepoPath {
+  /** Canonical `"owner/repo"` prefix, resolved primary repo, or null if unqualified with no primary given. */
+  repoFullName: string | null;
+  /** Normalized repository-relative POSIX file path. */
+  path: string;
+  /** True when the input carried an explicit `owner/repo:` prefix. */
+  qualified: boolean;
+}
+
 // ============================================================================
 // 2. Stage 0 — RepoGraph & 3-Tier Token-Budgeted Selector Types
 // ============================================================================
@@ -358,6 +375,8 @@ export interface ClusterScoreResult {
 
 /** Concrete repository file referenced by a Stage 4 engineering solution option. */
 export interface ImpactedFile {
+  /** Canonical `"owner/repo"` identifier in multi-repo projects; absent means the project's primary repo. */
+  repoFullName?: string;
   /** Repository-relative POSIX path verified against `canonicalManifest` (unless `isNewFile`). */
   path: string;
   /** True when this file is explicitly proposed as a `[NEW FILE]` to be created. */
@@ -382,6 +401,8 @@ export interface PathVerificationResult {
   invalidPathsNeedingRepair: Array<{
     originalPath: string;
     candidates: string[];
+    /** Canonical `"owner/repo"` identifier when verifying across multiple repositories. */
+    repoFullName?: string;
   }>;
   /** True when every non-new file matched `canonicalManifest` without errors. */
   allVerified: boolean;
@@ -581,16 +602,40 @@ export interface RepoSnapshotDoc {
   createdAt: string;
 }
 
+/** Repository reference attached to a multi-repo project (`WorkspaceDoc.repos`). */
+export interface ProjectRepoRef {
+  /** Canonical `"owner/repo"` identifier. */
+  repoFullName: string;
+  /** Source mode used to connect and index this repository. */
+  repoSource: RepoSource;
+  /** Full Firestore document path pointing to the indexed RepoSnapshotDoc, or null if unindexed. */
+  repoSnapshotPath: string | null;
+  /** Optional repository default branch name (e.g. "main"). */
+  defaultBranch?: string;
+  /** ISO-8601 UTC timestamp when this repository was attached to the project. */
+  addedAt: string;
+}
+
 /**
- * Top-level workspace metadata document stored at `workspaces/{workspaceId}`.
+ * Top-level project / workspace metadata document stored at `workspaces/{workspaceId}`.
+ *
+ * A project IS a workspace document so existing `runs`, `solutionSets`, and
+ * `compiledSpecs` subcollections are reused unchanged. `repoSource`, `repoFullName`,
+ * and `repoSnapshotPath` mirror `repos[0]` (the primary repo) for backward compatibility.
  */
 export interface WorkspaceDoc {
   id: string;
   ownerType: OwnerType;
   ownerId: string;
+  /** Human-readable project name (defaults to `repoFullName` for legacy single-repo docs). */
+  name: string;
+  /** Ordered repositories attached to this project (index 0 is primary; capped at `PROJECT_LIMITS.MAX_REPOS_PER_PROJECT`). */
+  repos: ProjectRepoRef[];
+  /** Primary repository source mode (mirrors `repos[0].repoSource` for backward compatibility). */
   repoSource: RepoSource;
+  /** Primary repository `"owner/repo"` (mirrors `repos[0].repoFullName`; empty string when 0 repos are attached). */
   repoFullName: string;
-  /** Full Firestore document path pointing to the indexed RepoSnapshotDoc, or null if unindexed. */
+  /** Full Firestore document path pointing to the primary indexed RepoSnapshotDoc, or null if unindexed. */
   repoSnapshotPath: string | null;
   activeLens: StrategyLens;
   /** Latest Stage 1–2 run document ID under `workspaces/{workspaceId}/runs`. */
@@ -602,6 +647,9 @@ export interface WorkspaceDoc {
   /** ISO-8601 UTC timestamp. */
   updatedAt: string;
 }
+
+/** Alias emphasizing that a multi-repo project is stored directly as a `WorkspaceDoc`. */
+export type ProjectDoc = WorkspaceDoc;
 
 /**
  * Stage 1–2 feedback ingestion and clustering run stored at:
@@ -732,6 +780,8 @@ export interface AuthMeResponse {
   localBridgeEnabled: boolean;
   /** Per-session random bearer token exposed only when `localBridgeEnabled` is true. */
   localBridgeToken?: string;
+  /** True when both GitHub App OAuth credentials (`GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`) are configured. */
+  githubOAuthConfigured: boolean;
 }
 
 /** Summary entry returned by `GET /api/repos/private-list` for the Private Repo Picker modal. */
@@ -743,6 +793,34 @@ export interface PrivateRepoSummary {
   description: string | null;
   /** ISO-8601 UTC timestamp of last repository push/update. */
   updatedAt: string;
+}
+
+/** Enriched GitHub repository metadata returned by paginated listing and used for repo suggestions. */
+export interface AccessibleRepo extends PrivateRepoSummary {
+  /** Repository owner login (user or organization). */
+  owner: string;
+  /** Primary repository language, or null if undetected. */
+  language: string | null;
+  /** GitHub repository topics. */
+  topics: string[];
+  /** ISO-8601 UTC timestamp of last push, or null if unavailable. */
+  pushedAt: string | null;
+}
+
+/** Single deterministically ranked repository suggestion returned by `GET /api/repos/suggestions`. */
+export interface RepoSuggestion {
+  repo: AccessibleRepo;
+  /** Deterministic relevance score (>= 0, higher is more relevant). */
+  score: number;
+  /** Short human-readable explanation of why this repository was suggested. */
+  reason: string;
+}
+
+/** Response returned by `GET /api/repos/suggestions`. */
+export interface RepoSuggestionsResponse {
+  suggestions: RepoSuggestion[];
+  /** Total accessible candidate repositories evaluated (after excluding already-attached repos). */
+  totalCandidates: number;
 }
 
 /** Discriminated union of human-in-the-loop cluster mutations persisted via PATCH overrides. */
@@ -790,15 +868,65 @@ export interface WorkspaceOverridesPatchRequest {
 }
 
 /**
- * Full hydrated workspace bundle returned by `GET /api/workspaces/[id]`
+ * Full hydrated project / workspace bundle returned by `GET /api/workspaces/[id]`
  * and matched identically by the Path A `demoDubWorkspace` fixture.
  */
 export interface HydratedWorkspacePayload {
   workspace: WorkspaceDoc;
+  /** Primary repository graph (backward compatibility; matches `repoGraphsByRepo[workspace.repoFullName]` when indexed). */
   repoGraph: RepoGraph | null;
+  /** Per-repository graphs keyed by canonical `"owner/repo"` for all indexed repos in the project. */
+  repoGraphsByRepo: Record<string, RepoGraph>;
   latestRun: SignalRunDoc | null;
   solutionSetsByClusterId: Record<string, SolutionSetDoc>;
   compiledSpecsByClusterId: Record<string, CompiledSpecDoc>;
+}
+
+/** Repository descriptor accepted when creating a project or attaching a repository. */
+export interface ProjectRepoInput {
+  repoSource: RepoSource;
+  /** Canonical `"owner/repo"` identifier (required for `oauth`; optional for `public` when `repoUrl` is set). */
+  repoFullName?: string;
+  /** Full GitHub HTTPS URL for `public` repos (validated against `GITHUB_PUBLIC_REPO_REGEX`). */
+  repoUrl?: string;
+  /** Optional default branch hint (e.g. "main"). */
+  defaultBranch?: string;
+}
+
+/** Request payload for `POST /api/projects`. */
+export interface CreateProjectRequest {
+  name: string;
+  repos?: ProjectRepoInput[];
+  activeLens?: StrategyLens;
+}
+
+/** Request payload for `PATCH /api/projects/[id]`. */
+export interface UpdateProjectRequest {
+  name: string;
+}
+
+/** Request payload for `POST /api/projects/[id]/repos`. */
+export type AddProjectRepoRequest = ProjectRepoInput;
+
+/** Request payload for `DELETE /api/projects/[id]/repos`. */
+export interface RemoveProjectRepoRequest {
+  repoFullName: string;
+}
+
+/** Response returned by `GET /api/projects`. */
+export interface ListProjectsResponse {
+  projects: ProjectDoc[];
+}
+
+/** Response returned by `POST /api/projects`, `GET/PATCH /api/projects/[id]`, and `POST/DELETE /api/projects/[id]/repos`. */
+export interface ProjectResponse {
+  project: ProjectDoc;
+}
+
+/** Response returned by `DELETE /api/projects/[id]`. */
+export interface DeleteProjectResponse {
+  deleted: true;
+  id: string;
 }
 
 /** Request payload for `POST /api/workspaces`. */
@@ -809,14 +937,21 @@ export interface CreateWorkspaceRequest {
   activeLens?: StrategyLens;
 }
 
-/** Request payload for `POST /api/repos/index` (Stage 0 SSE). */
+/**
+ * Request payload for `POST /api/repos/index` (Stage 0 SSE).
+ *
+ * Indexes a single repository and attaches its snapshot to the specified project/workspace
+ * (matching `repoFullName` inside `workspace.repos` when targeting a multi-repo project).
+ */
 export interface IndexRepoRequest {
-  /** Existing workspace ID to attach the snapshot to (optional when creating on the fly). */
+  /** Existing project/workspace ID to attach the snapshot to (optional when creating on the fly). */
   workspaceId?: string;
+  /** Alias for `workspaceId` when indexing one repository of a multi-repo project. */
+  projectId?: string;
   repoSource: RepoSource;
   /** Full GitHub HTTPS URL for `public` repos (validated against `GITHUB_PUBLIC_REPO_REGEX`). */
   repoUrl?: string;
-  /** Canonical "owner/repo" identifier for `oauth` or `local` repos. */
+  /** Canonical `"owner/repo"` identifier of the target repo (required for `oauth` or multi-repo projects). */
   repoFullName?: string;
   /** Optional explicit branch override; defaults to repository default branch. */
   branch?: string;
@@ -824,8 +959,14 @@ export interface IndexRepoRequest {
   forceRefresh?: boolean;
 }
 
-/** Request payload for `POST /api/signals/run` (Stages 1–2 SSE). */
+/**
+ * Request payload for `POST /api/signals/run` (Stages 1–2 SSE).
+ *
+ * Operates across all indexed repositories attached to the project (`workspaceId`),
+ * using qualified paths (`owner/repo:path/to/file`) for multi-repo attribution.
+ */
 export interface RunSignalsRequest {
+  /** Project / workspace ID whose indexed repositories provide analysis context. */
   workspaceId: string;
   /** Raw pasted feedback buffer (mutually optional with `rows`; max 150 KB). */
   rawText?: string;
@@ -837,8 +978,14 @@ export interface RunSignalsRequest {
   forceRefresh?: boolean;
 }
 
-/** Request payload for `POST /api/clusters/[id]/solve` (Stages 4–5 SSE). */
+/**
+ * Request payload for `POST /api/clusters/[id]/solve` (Stages 4–5 SSE).
+ *
+ * Operates across all indexed repositories attached to the project (`workspaceId`),
+ * resolving qualified paths (`owner/repo:path/to/file`) against per-repo manifests.
+ */
 export interface SolveClusterRequest {
+  /** Project / workspace ID containing the cluster and its indexed repositories. */
   workspaceId: string;
   /** Optional cluster ID echo (primary source is the `[id]` route segment). */
   clusterId?: string;
@@ -933,4 +1080,68 @@ export interface SecretRedactionRule {
   /** Global regex (`g` flag) intended for `String.prototype.replace` / `match`. */
   readonly pattern: RegExp;
   readonly replacement: string;
+}
+
+// ============================================================================
+// 10. Sandbox Connected Sources & Workspace Inbox
+// ============================================================================
+
+/** Supported external customer-feedback channels (GitHub Issues intentionally excluded). */
+export type FeedbackSourceProvider = "intercom" | "slack" | "zendesk" | "discord";
+
+/** Descriptor for a selectable feedback source channel shown in the Sources tab. */
+export interface FeedbackSourceChannel {
+  id: string;
+  provider: FeedbackSourceProvider;
+  channelName: string;
+  description: string;
+  mode: "sandbox";
+  itemCount: number;
+  enterpriseCount: number;
+}
+
+/** Normalized customer feedback item persisted under `workspaces/{id}/inbox/{itemId}`. */
+export interface InboxFeedbackItem {
+  id: string;
+  workspaceId: string;
+  provider: FeedbackSourceProvider;
+  externalId: string;
+  channelName: string;
+  text: string;
+  authorId: string | null;
+  segment: SignalSegment;
+  sourceLabel: string;
+  receivedAt: string;
+  consumedByRunId: string | null;
+}
+
+/** Incoming webhook payload for `POST /api/webhooks/feedback/[workspaceId]`. */
+export interface WebhookIngestRequest {
+  provider: FeedbackSourceProvider;
+  externalId?: string;
+  channelName?: string;
+  text: string;
+  authorId?: string | null;
+  segment?: SignalSegment;
+}
+
+/** Request payload for `POST /api/sources/sync`. */
+export interface SourceSyncRequest {
+  workspaceId: string;
+  sourceIds: string[];
+}
+
+/** Response returned by `POST /api/sources/sync`. */
+export interface SourceSyncResponse {
+  syncedCount: number;
+  skippedDuplicates: number;
+  items: InboxFeedbackItem[];
+  rows: StructuredFeedbackRow[];
+}
+
+/** Response returned by `GET /api/workspaces/[id]/inbox`. */
+export interface WorkspaceInboxResponse {
+  items: InboxFeedbackItem[];
+  unreadCount: number;
+  webhookToken: string | null;
 }

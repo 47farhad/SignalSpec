@@ -8,6 +8,7 @@ import {
   saveRepoSnapshot,
   TenantIsolationError,
   updateWorkspaceFields,
+  updateWorkspaceRepoSnapshot,
   WorkspaceExpiredError,
   WorkspaceForbiddenError,
   WorkspaceNotFoundError,
@@ -55,6 +56,7 @@ import {
 import type {
   GitHubSessionPayload,
   IndexRepoRequest,
+  ProjectRepoRef,
   RepoGraph,
   RepoSnapshotDoc,
   RepoSource,
@@ -112,9 +114,57 @@ export async function POST(req: NextRequest): Promise<Response> {
 
   const ghSession = readGitHubSession(req);
   const anonSession = readAnonSession(req);
-  const workspaceId = body.workspaceId?.trim() || undefined;
+  const projectId = body.projectId?.trim() || undefined;
+  const rawWorkspaceId = body.workspaceId?.trim() || undefined;
 
-  // 1. Validate workspace ownership if workspaceId was provided
+  if (projectId && rawWorkspaceId && projectId !== rawWorkspaceId) {
+    return NextResponse.json(
+      {
+        error: "projectId and workspaceId must match when both are provided.",
+        code: "CONFLICTING_PROJECT_ID",
+      },
+      { status: 400 },
+    );
+  }
+
+  const workspaceId = projectId ?? rawWorkspaceId;
+  const isExplicitProjectTarget = Boolean(projectId);
+
+  // Resolve requested repository identifier early (including strict SSRF validation for public URLs)
+  let publicCandidateUrl: string | undefined;
+  let requestedRepoFullName: string | undefined;
+  if (body.repoSource === "public") {
+    publicCandidateUrl = body.repoUrl?.trim()
+      ? body.repoUrl.trim()
+      : body.repoFullName?.trim()
+        ? `https://github.com/${body.repoFullName.trim()}`
+        : "";
+    if (!publicCandidateUrl) {
+      return NextResponse.json(
+        {
+          error: "repoUrl or repoFullName is required for public repositories.",
+          code: "MISSING_REPO_URL",
+        },
+        { status: 400 },
+      );
+    }
+    try {
+      requestedRepoFullName = parsePublicGitHubRepoUrl(publicCandidateUrl).fullName;
+    } catch (err) {
+      if (err instanceof InvalidPublicGitHubUrlError) {
+        return NextResponse.json(
+          { error: err.message, code: err.code },
+          { status: 400 },
+        );
+      }
+      throw err;
+    }
+  } else {
+    requestedRepoFullName = body.repoFullName?.trim() || undefined;
+  }
+
+  // 1. Validate workspace/project ownership (and attached repo ref for projects)
+  let matchedRepoRef: ProjectRepoRef | null = null;
   if (workspaceId) {
     try {
       const ws = await getWorkspaceWithAccessCheck(workspaceId, {
@@ -130,14 +180,59 @@ export async function POST(req: NextRequest): Promise<Response> {
           { status: 403 },
         );
       }
-      if (ws.repoSource !== body.repoSource) {
-        return NextResponse.json(
-          {
-            error: `Workspace repoSource ('${ws.repoSource}') does not match requested repoSource ('${body.repoSource}').`,
-            code: "REPO_SOURCE_MISMATCH",
-          },
-          { status: 400 },
-        );
+
+      if (isExplicitProjectTarget || ws.repos.length > 1) {
+        if (!requestedRepoFullName) {
+          return NextResponse.json(
+            {
+              error:
+                "repoFullName (or repoUrl for public repositories) is required when indexing a project repository.",
+              code: "MISSING_REPO_FULL_NAME",
+            },
+            { status: 400 },
+          );
+        }
+        const targetKey = requestedRepoFullName.toLowerCase();
+        matchedRepoRef =
+          ws.repos.find((r) => r.repoFullName.toLowerCase() === targetKey) ??
+          null;
+        if (!matchedRepoRef) {
+          return NextResponse.json(
+            {
+              error: `Repository '${requestedRepoFullName}' is not attached to this project.`,
+              code: "PROJECT_REPO_NOT_FOUND",
+            },
+            { status: 404 },
+          );
+        }
+        if (matchedRepoRef.repoSource !== body.repoSource) {
+          return NextResponse.json(
+            {
+              error: `Project repository '${matchedRepoRef.repoFullName}' uses repoSource '${matchedRepoRef.repoSource}', not '${body.repoSource}'.`,
+              code: "REPO_SOURCE_MISMATCH",
+            },
+            { status: 400 },
+          );
+        }
+      } else {
+        if (
+          requestedRepoFullName &&
+          ws.repos.length === 1 &&
+          ws.repos[0].repoFullName.toLowerCase() ===
+            requestedRepoFullName.toLowerCase()
+        ) {
+          matchedRepoRef = ws.repos[0];
+        }
+        const expectedSource = matchedRepoRef?.repoSource ?? ws.repoSource;
+        if (expectedSource !== body.repoSource) {
+          return NextResponse.json(
+            {
+              error: `Workspace repoSource ('${expectedSource}') does not match requested repoSource ('${body.repoSource}').`,
+              code: "REPO_SOURCE_MISMATCH",
+            },
+            { status: 400 },
+          );
+        }
       }
     } catch (err) {
       if (err instanceof WorkspaceNotFoundError) {
@@ -176,23 +271,7 @@ export async function POST(req: NextRequest): Promise<Response> {
 
   try {
     if (body.repoSource === "public") {
-      const candidateUrl = body.repoUrl?.trim()
-        ? body.repoUrl.trim()
-        : body.repoFullName?.trim()
-          ? `https://github.com/${body.repoFullName.trim()}`
-          : "";
-      if (!candidateUrl) {
-        return NextResponse.json(
-          {
-            error: "repoUrl or repoFullName is required for public repositories.",
-            code: "MISSING_REPO_URL",
-          },
-          { status: 400 },
-        );
-      }
-      // Strict SSRF validation before provider instantiation
-      parsePublicGitHubRepoUrl(candidateUrl);
-      provider = createPublicGitHubProvider(candidateUrl);
+      provider = createPublicGitHubProvider(publicCandidateUrl!);
     } else if (body.repoSource === "oauth") {
       if (!ghSession) {
         return NextResponse.json(
@@ -289,7 +368,9 @@ export async function POST(req: NextRequest): Promise<Response> {
   // 4. Pre-flight tree & HEAD SHA fetch (allows OAuth 401 refresh Set-Cookie header before stream starts)
   let treeMeta: RepoTreeMetadata;
   try {
-    treeMeta = await provider.getTreeAndHead(body.branch?.trim() || undefined);
+    treeMeta = await provider.getTreeAndHead(
+      body.branch?.trim() || matchedRepoRef?.defaultBranch || undefined,
+    );
   } catch (err) {
     if (err instanceof GitHubReauthRequiredError) {
       const res = NextResponse.json(
@@ -363,16 +444,36 @@ export async function POST(req: NextRequest): Promise<Response> {
         },
       });
 
+      const persistWorkspaceSnapshot = async (
+        persistedPath: string,
+        repoFullName: string,
+        defaultBranch?: string,
+      ) => {
+        if (!workspaceId) return;
+        if (matchedRepoRef) {
+          await updateWorkspaceRepoSnapshot(
+            workspaceId,
+            matchedRepoRef.repoFullName,
+            persistedPath,
+            defaultBranch,
+          );
+          return;
+        }
+        await updateWorkspaceFields(workspaceId, {
+          repoSnapshotPath: persistedPath,
+          repoFullName,
+        });
+      };
+
       // Cache check (bypassed when forceRefresh is true)
       if (!body.forceRefresh) {
         const cached = await getRepoSnapshot(snapshotScope);
         if (cached) {
-          if (workspaceId) {
-            await updateWorkspaceFields(workspaceId, {
-              repoSnapshotPath: snapshotPath,
-              repoFullName: cached.repoFullName,
-            });
-          }
+          await persistWorkspaceSnapshot(
+            snapshotPath,
+            cached.repoFullName,
+            cached.repoGraph.defaultBranch || treeMeta.defaultBranch,
+          );
 
           emit({
             event: "stage_complete",
@@ -530,12 +631,11 @@ export async function POST(req: NextRequest): Promise<Response> {
         doc: snapshotDoc,
       });
 
-      if (workspaceId) {
-        await updateWorkspaceFields(workspaceId, {
-          repoSnapshotPath: savedPath,
-          repoFullName: treeMeta.repoFullName,
-        });
-      }
+      await persistWorkspaceSnapshot(
+        savedPath,
+        treeMeta.repoFullName,
+        treeMeta.defaultBranch,
+      );
 
       emit({
         event: "stage_complete",

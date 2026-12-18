@@ -1,11 +1,12 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { DEFAULT_POST_AUTH_PATH } from "@/lib/constants";
 import { writeOAuthStateCookie } from "@/lib/security/crypto";
 
 export const dynamic = "force-dynamic";
 
 function sanitizeReturnTo(raw: string | null): string {
-  if (!raw) return "/";
+  if (!raw) return DEFAULT_POST_AUTH_PATH;
   const trimmed = raw.trim();
   // Strictly allow relative internal paths only (no open redirects)
   if (
@@ -13,7 +14,7 @@ function sanitizeReturnTo(raw: string | null): string {
     trimmed.startsWith("//") ||
     /[\r\n\\]/.test(trimmed)
   ) {
-    return "/";
+    return DEFAULT_POST_AUTH_PATH;
   }
   return trimmed;
 }

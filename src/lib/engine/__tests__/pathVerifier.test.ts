@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { ImpactedFile } from "../../../types/signalspec";
 import {
   applyPathRepairs,
+  applyPathRepairsAcrossRepos,
   findClosestManifestPaths,
   levenshteinDistance,
   normalizeRepoPath,
   verifyImpactedPaths,
+  verifyImpactedPathsAcrossRepos,
 } from "../pathVerifier";
 
 const SAMPLE_MANIFEST = [
@@ -153,6 +155,162 @@ describe("pathVerifier.ts — Stage 4 Deterministic Path Verification & Repair",
 
       expect(repaired[1].path).toBe("src/ghost/missing.ts");
       expect(repaired[1].unverified).toBe(true);
+    });
+  });
+
+  describe("verifyImpactedPathsAcrossRepos & applyPathRepairsAcrossRepos", () => {
+    const MANIFESTS_BY_REPO = {
+      "acme/web": [
+        "src/app/page.tsx",
+        "src/components/BillingModal.tsx",
+        "src/routes/index.ts",
+      ],
+      "acme/api": [
+        "src/routes/billing.ts",
+        "src/routes/webhooks.ts",
+        "src/routes/index.ts",
+        "prisma/schema.prisma",
+      ],
+    };
+
+    it("verifies each file strictly against its own repo manifest (valid in B fails when attributed to A)", () => {
+      const files: ImpactedFile[] = [
+        // Absent repoFullName defaults to primary repo (acme/web)
+        makeFile({ path: "src/app/page.tsx" }),
+        // Explicit repoFullName matching acme/api
+        makeFile({ repoFullName: "acme/api", path: "src/routes/billing.ts" }),
+        // File exists in acme/api (unique basename!) but NOT in acme/web -> MUST be unverified
+        makeFile({ repoFullName: "acme/web", path: "src/routes/billing.ts" }),
+        // Qualified path prefix without repoFullName -> extracted and verified against acme/api
+        makeFile({ path: "acme/api:prisma/schema.prisma" }),
+        // Both repoFullName and matching prefix -> stripped to repo-relative path
+        makeFile({
+          repoFullName: "acme/web",
+          path: "acme/web:src/components/BillingModal.tsx",
+        }),
+        // [NEW FILE] rule unchanged in non-primary repo
+        makeFile({
+          repoFullName: "acme/api",
+          path: "src/routes/export.ts",
+          isNewFile: true,
+          changeType: "create",
+        }),
+        // Unknown / unindexed repo -> flagged unverified with empty candidates
+        makeFile({
+          repoFullName: "acme/unknown",
+          path: "src/index.ts",
+        }),
+      ];
+
+      const result = verifyImpactedPathsAcrossRepos(files, {
+        manifestsByRepo: MANIFESTS_BY_REPO,
+        primaryRepoFullName: "acme/web",
+      });
+
+      expect(result.allVerified).toBe(false);
+      expect(result.verifiedFiles[0]).toMatchObject({
+        repoFullName: "acme/web",
+        path: "src/app/page.tsx",
+        unverified: false,
+      });
+      expect(result.verifiedFiles[1]).toMatchObject({
+        repoFullName: "acme/api",
+        path: "src/routes/billing.ts",
+        unverified: false,
+      });
+      expect(result.verifiedFiles[2]).toMatchObject({
+        repoFullName: "acme/web",
+        path: "src/routes/billing.ts",
+        unverified: true,
+      });
+      expect(result.verifiedFiles[3]).toMatchObject({
+        repoFullName: "acme/api",
+        path: "prisma/schema.prisma",
+        unverified: false,
+      });
+      expect(result.verifiedFiles[4]).toMatchObject({
+        repoFullName: "acme/web",
+        path: "src/components/BillingModal.tsx",
+        unverified: false,
+      });
+      expect(result.verifiedFiles[5]).toMatchObject({
+        repoFullName: "acme/api",
+        path: "src/routes/export.ts",
+        isNewFile: true,
+        unverified: false,
+      });
+      expect(result.verifiedFiles[6]).toMatchObject({
+        repoFullName: "acme/unknown",
+        path: "src/index.ts",
+        unverified: true,
+      });
+
+      // Candidates for acme/web:src/routes/billing.ts must ONLY come from acme/web
+      const webInvalid = result.invalidPathsNeedingRepair.find(
+        (i) => i.originalPath === "acme/web:src/routes/billing.ts",
+      );
+      expect(webInvalid).toBeDefined();
+      expect(webInvalid!.repoFullName).toBe("acme/web");
+      expect(webInvalid!.candidates.every((c) => c.startsWith("acme/web:"))).toBe(
+        true,
+      );
+
+      const unknownInvalid = result.invalidPathsNeedingRepair.find(
+        (i) => i.originalPath === "acme/unknown:src/index.ts",
+      );
+      expect(unknownInvalid?.candidates).toEqual([]);
+    });
+
+    it("applies same-repo repairs and rejects cross-repo substitutions", () => {
+      const initial = verifyImpactedPathsAcrossRepos(
+        [
+          // Ambiguous basename `route.ts` / typo in acme/api
+          makeFile({ repoFullName: "acme/api", path: "src/routes/index.ts" }),
+          makeFile({ repoFullName: "acme/web", path: "src/routes/billing.ts" }),
+          makeFile({ repoFullName: "acme/api", path: "src/routes/bill.ts" }),
+        ],
+        {
+          manifestsByRepo: {
+            "acme/web": ["src/routes/home.ts", "src/routes/settings.ts"],
+            "acme/api": ["src/routes/billing.ts", "src/routes/webhooks.ts"],
+          },
+          primaryRepoFullName: "acme/web",
+        },
+      );
+
+      // Force unverified state on a realistic multi-repo typo scenario (same basename exists in manifest? Use ambiguous `bill.ts` vs two files)
+      const unverifiedInput: ImpactedFile[] = [
+        makeFile({
+          repoFullName: "acme/web",
+          path: "src/routes/billing.ts",
+          unverified: true,
+        }),
+        makeFile({
+          repoFullName: "acme/api",
+          path: "src/routes/index.ts",
+          unverified: true,
+        }),
+      ];
+      expect(initial.verifiedFiles[0].unverified).toBe(true);
+
+      const repaired = applyPathRepairsAcrossRepos(
+        unverifiedInput,
+        {
+          manifestsByRepo: MANIFESTS_BY_REPO,
+          primaryRepoFullName: "acme/web",
+        },
+        {
+          // Attempted cross-repo repair (acme/api path for acme/web file) -> MUST be rejected
+          "acme/web:src/routes/billing.ts": "acme/api:src/routes/billing.ts",
+          // Valid same-repo repair -> accepted
+          "acme/api:src/routes/index.ts": "acme/api:src/routes/index.ts",
+        },
+      );
+
+      expect(repaired[0].unverified).toBe(true);
+      expect(repaired[1].unverified).toBe(false);
+      expect(repaired[1].repoFullName).toBe("acme/api");
+      expect(repaired[1].path).toBe("src/routes/index.ts");
     });
   });
 });

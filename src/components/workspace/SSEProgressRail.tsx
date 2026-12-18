@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, LoaderCircle, TriangleAlert } from 'lucide-react';
 import type { CompletedStage, SSEProgress, SSEStreamError } from '@/hooks/useSSEStream';
-import { Badge, Button, Kbd, MonoText, ProgressBar, cn } from '@/components/ui';
+import { Badge, Button, Kbd, ProgressBar, cn } from '@/components/ui';
 
 const STAGE_LABELS: Record<number, string> = {
   0: 'RepoGraph Index',
@@ -54,13 +54,31 @@ function stageTag(stage: string): string {
   return n !== null ? `S${n}` : '··';
 }
 
-function StepIcon({ state }: { state: 'done' | 'active' | 'pending' }) {
-  if (state === 'done') return <Check className="size-3.5 text-emerald-400" aria-hidden="true" />;
-  if (state === 'active') return <LoaderCircle className="size-3.5 animate-spin text-sky-300" aria-hidden="true" />;
-  return <span className="mx-1 size-1.5 rounded-full bg-fg-subtle/50" aria-hidden="true" />;
+type StepState = 'done' | 'active' | 'pending';
+
+function StepIcon({ state }: { state: StepState }) {
+  if (state === 'done')
+    return (
+      <span className="flex size-4 items-center justify-center rounded-full bg-success-solid" aria-hidden="true">
+        <Check className="size-2.5 text-white" strokeWidth={3} />
+      </span>
+    );
+  if (state === 'active') return <LoaderCircle className="size-4 animate-spin text-info" aria-hidden="true" />;
+  return <span className="size-4 rounded-full bg-surface shadow-[inset_0_0_0_1.5px_#A8A29E]" aria-hidden="true" />;
 }
 
-const railClasses = 'rounded-xl border border-line bg-surface p-4';
+/** One timeline row: 16px status node + 1px connector down to the next row. */
+function TimelineRow({ state, title, children }: { state: StepState; title?: string; children: ReactNode }) {
+  return (
+    <li className="group/step relative flex gap-3 pb-3 last:pb-0" title={title}>
+      <span aria-hidden="true" className="absolute bottom-0 left-2 top-5 w-px bg-line group-last/step:hidden" />
+      <span className="relative mt-0.5 flex size-4 shrink-0 items-center justify-center">
+        <StepIcon state={state} />
+      </span>
+      <div className="min-w-0 flex-1">{children}</div>
+    </li>
+  );
+}
 
 export function SSEProgressRail(props: SSEProgressRailProps) {
   if (props.demoReplay) {
@@ -85,39 +103,33 @@ function LiveRail({
   const rows = [...completedStages.map((s) => ({ ...s, state: 'done' as const })), ...(activeStage ? [{ stage: activeStage, cacheHit: false, state: 'active' as const }] : [])];
 
   return (
-    <section aria-label="Pipeline progress" className={cn(railClasses, className)}>
-      <ol className="flex flex-col gap-2.5">
+    <section aria-label="Pipeline progress" className={cn('py-1', className)}>
+      <ol className="flex flex-col">
         {rows.map((row) => (
-          <li key={row.stage} className="flex items-start gap-2.5">
-            <span className="mt-0.5 flex size-4 items-center justify-center">
-              <StepIcon state={row.state} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <MonoText tone="subtle">{stageTag(row.stage)}</MonoText>
-                <span className={cn('text-[13px]', row.state === 'active' ? 'text-fg' : 'text-fg-muted')}>{stageLabel(row.stage)}</span>
-                {row.cacheHit && <Badge tone="info">Cache Hit</Badge>}
-              </div>
-              {row.state === 'active' && progress && (
-                <div className="mt-2 flex flex-col gap-1.5">
-                  <ProgressBar value={progress.percent} tone="info" active showValue />
-                  <p className="truncate text-xs text-fg-subtle">
-                    <span className="text-fg-muted">{progress.step}</span>
-                    {progress.detail && <> — {progress.detail}</>}
-                  </p>
-                </div>
-              )}
+          <TimelineRow key={row.stage} state={row.state} title={stageTag(row.stage)}>
+            <div className="flex items-center gap-2">
+              <span className={cn('text-[13px]', row.state === 'active' ? 'text-fg' : 'text-fg-muted')}>{stageLabel(row.stage)}</span>
+              {row.cacheHit && <Badge tone="info">Cache hit</Badge>}
             </div>
-          </li>
+            {row.state === 'active' && progress && (
+              <div className="mt-2 flex flex-col gap-1.5">
+                <ProgressBar value={progress.percent} tone="info" active showValue />
+                <p className="truncate text-meta text-fg-subtle">
+                  <span className="text-fg-muted">{progress.step}</span>
+                  {progress.detail && <> — {progress.detail}</>}
+                </p>
+              </div>
+            )}
+          </TimelineRow>
         ))}
       </ol>
 
       {error && (
-        <div role="alert" className="mt-3 flex gap-2.5 rounded-lg border border-rose-400/20 bg-rose-400/[0.06] p-3">
-          <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-rose-300" aria-hidden="true" />
+        <div role="alert" className="mt-3 flex gap-2.5 rounded-xl bg-danger-bg p-3">
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-danger" aria-hidden="true" />
           <div className="min-w-0 flex-1">
-            <span className="font-mono text-xs tabular-nums text-rose-300">{error.code}</span>
-            <p className="mt-1 text-xs leading-relaxed text-fg-muted">{error.message}</p>
+            <span className="font-mono text-meta tabular-nums text-danger">{error.code}</span>
+            <p className="mt-1 text-meta text-fg-muted">{error.message}</p>
             <div className="mt-2.5 flex gap-2">
               {(error.code === 'MISSING_LLM_KEY' || error.code === 'VERTEX_PAYMENT_REQUIRED') && onConfigureKey && (
                 <Button size="sm" variant="primary" onClick={onConfigureKey}>
@@ -187,20 +199,16 @@ function DemoReplay({ onComplete, className }: { onComplete?: () => void; classN
   const percent = Math.min(100, (elapsed / DEMO_REPLAY_DURATION_MS) * 100);
 
   return (
-    <section aria-label="Pipeline replay" className={cn(railClasses, className)}>
-      <ol className="flex flex-col gap-2.5">
+    <section aria-label="Pipeline replay" className={className}>
+      <ol className="flex flex-col">
         {DEMO_STEPS.map((label, i) => {
-          const state = i < activeIndex ? 'done' : i === activeIndex ? 'active' : 'pending';
+          const state: StepState = i < activeIndex ? 'done' : i === activeIndex ? 'active' : 'pending';
           return (
-            <li key={label} className="flex items-center gap-2.5">
-              <span className="flex size-4 items-center justify-center">
-                <StepIcon state={state} />
-              </span>
-              <MonoText tone="subtle">S{i}</MonoText>
+            <TimelineRow key={label} state={state} title={`S${i}`}>
               <span className={cn('text-[13px]', state === 'pending' ? 'text-fg-subtle' : state === 'active' ? 'text-fg' : 'text-fg-muted')}>
                 {label}
               </span>
-            </li>
+            </TimelineRow>
           );
         })}
       </ol>

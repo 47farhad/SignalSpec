@@ -31,11 +31,14 @@ export {
 } from "./scorer";
 
 export {
+  type MultiRepoPathVerificationOptions,
   normalizeRepoPath,
   levenshteinDistance,
   findClosestManifestPaths,
   verifyImpactedPaths,
   applyPathRepairs,
+  verifyImpactedPathsAcrossRepos,
+  applyPathRepairsAcrossRepos,
 } from "./pathVerifier";
 
 export {
@@ -43,3 +46,19 @@ export {
   buildGitHubIssueUrl,
   compileInteractiveSpec,
 } from "./compiler";
+
+export {
+  type MergeRepoManifestsOptions,
+  qualifyRepoPath,
+  parseRepoPath,
+  isQualifiedRepoPath,
+  mergeRepoManifests,
+} from "./repoPaths";
+
+export {
+  type ExistingRepoSeed,
+  type SuggestReposInput,
+  type SuggestReposResult,
+  tokenizeIdentifier,
+  suggestRepos,
+} from "./repoSuggester";

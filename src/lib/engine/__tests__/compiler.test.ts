@@ -470,5 +470,111 @@ describe("compiler.ts — Stage 5 Interactive Spec Compiler & Agent Readiness", 
       expect(typeof barrel.verifyImpactedPaths).toBe("function");
       expect(typeof barrel.compileInteractiveSpec).toBe("function");
     });
+
+    it("groups impacted files under ### owner/repo headings when >1 repo is involved and keeps single-repo output byte-identical", () => {
+      // Single-repo with absent repoFullName vs explicit matching repoFullName -> byte-identical
+      const singleWithoutRepoField = compileInteractiveSpec({
+        cluster: SAMPLE_CLUSTER,
+        signals: SAMPLE_SIGNALS,
+        options: SAMPLE_OPTIONS,
+        decisionGates: SAMPLE_GATES,
+        baseSpecDraft: SAMPLE_DRAFT,
+        selectedOptionTier: "A",
+        activeGateChoices: { "DG-01": "A" },
+        repoFullName: "dubinc/dub",
+      });
+
+      const singleWithExplicitRepoField = compileInteractiveSpec({
+        cluster: SAMPLE_CLUSTER,
+        signals: SAMPLE_SIGNALS,
+        options: [
+          {
+            ...SAMPLE_OPTIONS[0],
+            impactedFiles: SAMPLE_OPTIONS[0].impactedFiles.map((f) => ({
+              ...f,
+              repoFullName: "dubinc/dub",
+            })),
+          },
+        ],
+        decisionGates: SAMPLE_GATES,
+        baseSpecDraft: SAMPLE_DRAFT,
+        selectedOptionTier: "A",
+        activeGateChoices: { "DG-01": "A" },
+        repoFullName: "dubinc/dub",
+      });
+
+      expect(singleWithExplicitRepoField.agentSpecMarkdown).toBe(
+        singleWithoutRepoField.agentSpecMarkdown,
+      );
+      expect(singleWithExplicitRepoField.engineerHandoffMarkdown).toBe(
+        singleWithoutRepoField.engineerHandoffMarkdown,
+      );
+      expect(singleWithoutRepoField.agentSpecMarkdown).not.toContain(
+        "### dubinc/dub",
+      );
+      expect(singleWithoutRepoField.engineerHandoffMarkdown).not.toContain(
+        "### dubinc/dub",
+      );
+
+      // Multi-repo: preserves first-seen repo order and groups both markdown outputs
+      const multiRepoOption: SolutionOption = {
+        ...SAMPLE_OPTIONS[0],
+        impactedFiles: [
+          {
+            // Absent repoFullName -> defaults to primary acme/web
+            path: "src/components/InviteModal.tsx",
+            isNewFile: false,
+            unverified: false,
+            changeType: "modify",
+            changeSummary: "Add 7-day toggle",
+          },
+          {
+            repoFullName: "acme/api",
+            path: "src/routes/invites.ts",
+            isNewFile: false,
+            unverified: false,
+            changeType: "modify",
+            changeSummary: "Extend invite TTL",
+          },
+          {
+            repoFullName: "acme/web",
+            path: "src/lib/apiClient.ts",
+            isNewFile: false,
+            unverified: false,
+            changeType: "modify",
+            changeSummary: "Pass TTL param",
+          },
+        ],
+      };
+
+      const compiledMulti = compileInteractiveSpec({
+        cluster: SAMPLE_CLUSTER,
+        signals: SAMPLE_SIGNALS,
+        options: [multiRepoOption],
+        decisionGates: SAMPLE_GATES,
+        baseSpecDraft: SAMPLE_DRAFT,
+        selectedOptionTier: "A",
+        activeGateChoices: { "DG-01": "A" },
+        repoFullName: "acme/web",
+      });
+
+      for (const md of [
+        compiledMulti.agentSpecMarkdown,
+        compiledMulti.engineerHandoffMarkdown,
+      ]) {
+        const webHeadingIdx = md.indexOf("### acme/web\n");
+        const apiHeadingIdx = md.indexOf("### acme/api\n");
+        const modalIdx = md.indexOf("`src/components/InviteModal.tsx`");
+        const clientIdx = md.indexOf("`src/lib/apiClient.ts`");
+        const apiRouteIdx = md.indexOf("`src/routes/invites.ts`");
+
+        expect(webHeadingIdx).toBeGreaterThan(-1);
+        expect(apiHeadingIdx).toBeGreaterThan(webHeadingIdx);
+        expect(modalIdx).toBeGreaterThan(webHeadingIdx);
+        expect(clientIdx).toBeGreaterThan(modalIdx);
+        expect(apiHeadingIdx).toBeGreaterThan(clientIdx);
+        expect(apiRouteIdx).toBeGreaterThan(apiHeadingIdx);
+      }
+    });
   });
 });

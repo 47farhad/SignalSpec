@@ -16,6 +16,10 @@ export async function GET(
   req: NextRequest,
 ): Promise<NextResponse<AuthMeResponse>> {
   const bridgeEnabled = isLocalBridgeEnabled();
+  const githubOAuthConfigured = Boolean(
+    process.env.GITHUB_CLIENT_ID?.trim() &&
+      process.env.GITHUB_CLIENT_SECRET?.trim(),
+  );
   const ghSession = readGitHubSession(req);
   const existingAnonSession = readAnonSession(req);
 
@@ -39,6 +43,7 @@ export async function GET(
         : {}),
       localBridgeEnabled: bridgeEnabled,
       ...(bridgeEnabled && bridgeToken ? { localBridgeToken: bridgeToken } : {}),
+      githubOAuthConfigured,
     };
 
     const res = NextResponse.json<AuthMeResponse>(body);
@@ -74,6 +79,7 @@ export async function GET(
     ...(bridgeEnabled && anonSession.localBridgeToken
       ? { localBridgeToken: anonSession.localBridgeToken }
       : {}),
+    githubOAuthConfigured,
   };
 
   const res = NextResponse.json<AuthMeResponse>(body);

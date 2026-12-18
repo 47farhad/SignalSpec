@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Crosshair, RotateCcw, X } from 'lucide-react';
+import { Crosshair, RotateCcw, Search, X } from 'lucide-react';
 import type {
   CapabilityRelation,
   OpportunityCluster,
@@ -42,7 +42,7 @@ const RELATIONS: readonly { value: CapabilityRelation; label: string }[] = [
 ];
 
 const SELECT_CLASS =
-  'focus-ring h-6 rounded-md border border-line bg-canvas px-1.5 text-xs text-fg hover:border-line-strong';
+  'focus-ring h-7 rounded-md bg-surface-hover px-2 text-meta text-fg transition-colors hover:bg-line';
 
 type TranscriptPiece = { kind: 'text'; text: string } | { kind: 'span'; id: string; text: string };
 
@@ -106,23 +106,29 @@ function SignalCard({ signal, active, manifest, datalistId, onLocate, onUpdate }
     <article
       data-signal-card={signal.id}
       className={cn(
-        'rounded-lg border bg-surface-raised p-3 transition-colors',
-        active ? 'border-sky-400/60 ring-1 ring-sky-400/50' : 'border-line',
+        'rounded-xl bg-surface p-4 transition-shadow',
+        active ? 'shadow-[0_0_0_2px_#2563EB]' : 'shadow-paper',
       )}
     >
-      <div className="flex flex-wrap items-center gap-1.5">
+      <blockquote className={cn('quote', effective.excluded && 'text-fg-subtle line-through')}>“{signal.verbatimQuote}”</blockquote>
+
+      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-fg-subtle">
         <MonoText tone="info">[{signal.id}]</MonoText>
         {signal.verified ? (
-          <Badge tone="success">Verified</Badge>
+          <Badge tone="success" dot>
+            Verified
+          </Badge>
         ) : (
-          <Badge tone="warning">Quarantined</Badge>
+          <Badge tone="warning" dot>
+            Quarantined
+          </Badge>
         )}
         {signal.duplicateOfId && (
           <Badge tone="neutral" mono>
             dup of {signal.duplicateOfId}
           </Badge>
         )}
-        <span className="text-2xs text-fg-subtle">{signal.sourceLabel}</span>
+        <span>{signal.sourceLabel}</span>
         <MonoText tone="subtle" truncate className="min-w-0 max-w-[16rem]" title={signal.authorId ?? undefined}>
           {signal.authorId ?? 'Anonymous'}
         </MonoText>
@@ -135,23 +141,12 @@ function SignalCard({ signal, active, manifest, datalistId, onLocate, onUpdate }
           aria-label={`Locate ${signal.id} in transcript`}
         >
           <Crosshair className="size-3.5" aria-hidden="true" />
-          Locate in Transcript
+          Locate
         </Button>
       </div>
+      {!signal.verified && signal.quarantineReason && <p className="mt-1.5 text-meta text-warning">{signal.quarantineReason}</p>}
 
-      <blockquote
-        className={cn(
-          'mt-2 text-[13px] leading-relaxed text-fg',
-          effective.excluded && 'text-fg-subtle line-through opacity-60',
-        )}
-      >
-        “{signal.verbatimQuote}”
-      </blockquote>
-      {!signal.verified && signal.quarantineReason && (
-        <p className="mt-1.5 text-2xs leading-relaxed text-amber-300">{signal.quarantineReason}</p>
-      )}
-
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
         <select
           aria-label={`Type for ${signal.id}`}
           className={SELECT_CLASS}
@@ -195,10 +190,8 @@ function SignalCard({ signal, active, manifest, datalistId, onLocate, onUpdate }
           aria-label={`Score inclusion for ${signal.id}`}
           onClick={() => onUpdate({ excluded: !effective.excluded })}
           className={cn(
-            'focus-ring h-6 rounded-md border px-2 text-xs font-medium transition-colors',
-            effective.excluded
-              ? 'border-amber-400/25 bg-amber-400/10 text-amber-300'
-              : 'border-line bg-surface text-fg-muted hover:border-line-strong hover:text-fg',
+            'focus-ring h-7 rounded-md px-2 text-meta font-medium transition-colors',
+            effective.excluded ? 'bg-warning-bg text-warning' : 'bg-surface-hover text-fg-muted hover:bg-line hover:text-fg',
           )}
         >
           {effective.excluded ? 'Excluded' : 'Included in Score'}
@@ -217,7 +210,7 @@ function SignalCard({ signal, active, manifest, datalistId, onLocate, onUpdate }
           <span
             key={path}
             title={path}
-            className="inline-flex h-5 min-w-0 max-w-full items-center gap-1 rounded border border-line bg-canvas pl-1.5 font-mono text-2xs text-fg-muted"
+            className="inline-flex h-6 min-w-0 max-w-full items-center gap-1 rounded-md bg-surface-sunken pl-1.5 font-mono text-2xs text-fg-muted"
           >
             <span className="truncate">{path}</span>
             <button
@@ -242,7 +235,7 @@ function SignalCard({ signal, active, manifest, datalistId, onLocate, onUpdate }
             e.preventDefault();
             addModule();
           }}
-          className="h-6 w-44 px-2"
+          className="h-7 w-44 px-2"
         />
       </div>
     </article>
@@ -329,12 +322,12 @@ export function EvidenceDrawer({
     <DrawerShell
       open={open}
       onClose={onClose}
-      width="xl"
+      width="xxl"
       title="Evidence"
-      description="Verbatim customer evidence — every highlighted span is an exact match in the scrubbed buffer."
+      description="Every highlighted span is an exact match in the scrubbed feedback."
     >
       <div ref={rootRef} className="space-y-4">
-        <div className="space-y-2">
+        <div className="sticky -top-4 z-10 -mx-6 -mt-4 space-y-2 bg-surface px-6 pb-3 pt-4">
           <div className="flex flex-wrap items-center gap-2">
             <SegmentedControl
               size="sm"
@@ -343,76 +336,81 @@ export function EvidenceDrawer({
               onChange={setScope}
               options={scopeOptions}
             />
-            <Input
-              aria-label="Search evidence"
-              placeholder="Search quotes, sources, authors…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              className="h-7 min-w-40 flex-1"
-            />
+            <div className="relative min-w-40 flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-fg-faint" aria-hidden="true" />
+              <Input
+                aria-label="Search evidence"
+                placeholder="Search quotes, sources, authors…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="h-8 pl-8"
+              />
+            </div>
           </div>
           {latestRun && !latestRun.authorDedupVerified && (
             <p
               role="status"
-              className="rounded-md border border-amber-400/20 bg-amber-400/10 px-3 py-1.5 text-xs text-amber-300"
+              className="rounded-lg bg-warning-bg px-3 py-2 text-meta text-warning"
             >
               Unverified unique authors — deduped by text similarity
             </p>
           )}
         </div>
 
-        <section aria-label="Verbatim transcript">
-          <h3 className="mb-1.5 text-2xs font-medium uppercase tracking-wider text-fg-subtle">Transcript</h3>
-          <div
-            data-testid="transcript"
-            className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg border border-line bg-canvas p-3 font-mono text-xs leading-relaxed text-fg-muted"
-          >
-            {latestRun ? (
-              transcript.map((piece, i) =>
-                piece.kind === 'text' ? (
-                  <span key={i}>{piece.text}</span>
-                ) : (
-                  <button
-                    key={i}
-                    type="button"
-                    data-signal-span={piece.id}
-                    aria-pressed={activeId === piece.id}
-                    onClick={() => select(piece.id)}
-                    className={cn(
-                      'focus-ring cursor-pointer whitespace-pre-wrap text-left font-mono',
-                      activeId === piece.id ? 'citation-flash rounded-sm ring-2 ring-sky-400/70' : 'rounded-sm hover:ring-1 hover:ring-sky-400/40',
-                    )}
-                  >
-                    <mark className={cn('rounded-sm text-fg', activeId === piece.id ? 'bg-sky-400/20' : 'bg-sky-400/[0.08]')}>
-                      {piece.text}
-                    </mark>
-                    <sup className="ml-0.5 text-2xs text-sky-300">[{piece.id}]</sup>
-                  </button>
-                ),
-              )
-            ) : (
-              <span className="font-sans text-fg-subtle">No feedback run yet — ingest feedback to populate the verbatim transcript.</span>
-            )}
-          </div>
-        </section>
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+          <section aria-label="Verbatim transcript" className="lg:sticky lg:top-14 lg:self-start">
+            <h3 className="mb-1.5 text-meta font-medium text-fg-subtle">Transcript</h3>
+            <div
+              data-testid="transcript"
+              className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-xl bg-surface-sunken p-4 font-mono text-meta leading-6 text-fg-muted lg:max-h-[calc(100vh-10rem)]"
+            >
+              {latestRun ? (
+                transcript.map((piece, i) =>
+                  piece.kind === 'text' ? (
+                    <span key={i}>{piece.text}</span>
+                  ) : (
+                    <button
+                      key={i}
+                      type="button"
+                      data-signal-span={piece.id}
+                      aria-pressed={activeId === piece.id}
+                      onClick={() => select(piece.id)}
+                      className={cn(
+                        'focus-ring cursor-pointer whitespace-pre-wrap text-left font-mono',
+                        activeId === piece.id ? 'citation-flash rounded-sm ring-2 ring-info-solid/50' : 'rounded-sm hover:ring-1 hover:ring-info-line',
+                      )}
+                    >
+                      <mark className={cn('rounded-sm px-0.5 text-fg', activeId === piece.id ? 'bg-info/15' : 'bg-info-bg')}>
+                        {piece.text}
+                      </mark>
+                      <sup className="ml-0.5 text-2xs text-info">[{piece.id}]</sup>
+                    </button>
+                  ),
+                )
+              ) : (
+                <span className="font-sans text-fg-subtle">No feedback run yet — ingest feedback to populate the verbatim transcript.</span>
+              )}
+            </div>
+          </section>
 
-        <section aria-label="Signal cards" className="space-y-2">
-          <h3 className="text-2xs font-medium uppercase tracking-wider text-fg-subtle">
-            Signals <span className="tabular-nums">({visible.length})</span>
-          </h3>
-          {visible.length === 0 && <p className="text-xs text-fg-subtle">No signals match this filter.</p>}
-          {visible.map((signal) => (
-            <SignalCard
-              key={signal.id}
-              signal={signal}
-              active={activeId === signal.id}
-              manifest={repoGraph?.canonicalManifest ?? []}
-              datalistId={datalistId}
-              onLocate={() => select(signal.id)}
-              onUpdate={(patch) => onUpdateSignalOverride(signal.id, patch)}
-            />
-          ))}
-        </section>
+          <section aria-label="Signal cards" className="space-y-3">
+            <h3 className="text-meta font-medium text-fg-subtle">
+              Quotes <span className="tabular-nums">({visible.length})</span>
+            </h3>
+            {visible.length === 0 && <p className="text-meta text-fg-subtle">No quotes match this filter.</p>}
+            {visible.map((signal) => (
+              <SignalCard
+                key={signal.id}
+                signal={signal}
+                active={activeId === signal.id}
+                manifest={repoGraph?.canonicalManifest ?? []}
+                datalistId={datalistId}
+                onLocate={() => select(signal.id)}
+                onUpdate={(patch) => onUpdateSignalOverride(signal.id, patch)}
+              />
+            ))}
+          </section>
+        </div>
 
         {repoGraph && (
           <datalist id={datalistId}>

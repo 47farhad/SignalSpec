@@ -1,0 +1,334 @@
+'use client';
+
+import { useRef, useState, type FormEvent } from 'react';
+import Link from 'next/link';
+import { useParams, usePathname, useRouter } from 'next/navigation';
+import { ArrowUpRight, ChevronRight, Github, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
+import type { ProjectDoc, ProjectRepoRef } from '@/types/signalspec';
+import { DEFAULT_PROVIDER_MODELS, DEMO_WORKSPACE_ID } from '@/lib/constants';
+import { SignalSpecMark } from '@/components/landing/LandingHeader';
+import { Button, MonoText, buttonClasses, cn } from '@/components/ui';
+import { useBYOKKeys } from '@/hooks/useBYOKKeys';
+import { repoStatus, useRequiredProjects, type RepoIndexStatus } from '@/hooks/useProjects';
+import { RepoStatusDot } from './RepoChip';
+import { MANAGE_GITHUB_ACCESS_URL, projectsApi } from './projectsApi';
+
+export interface ProjectsSidebarProps {
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
+  /** Called after any navigation so the mobile drawer can close. */
+  onNavigate?: () => void;
+}
+
+const DEMO_REPO: ProjectRepoRef = {
+  repoFullName: 'dubinc/dub',
+  repoSource: 'public',
+  repoSnapshotPath: null,
+  addedAt: '',
+};
+
+const initials = (name: string) => name.trim().slice(0, 2).toUpperCase() || '?';
+
+export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNavigate }: ProjectsSidebarProps) {
+  const ctx = useRequiredProjects();
+  const router = useRouter();
+  const pathname = usePathname();
+  const { projectId: activeId } = useParams<{ projectId?: string }>();
+  const byok = useBYOKKeys();
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const plusRef = useRef<HTMLButtonElement>(null);
+
+  const { projects, auth } = ctx;
+  const signedIn = auth.status === 'ready' && auth.me.authenticated;
+  const githubUser = auth.status === 'ready' ? auth.me.githubUser : undefined;
+  const loginHref = `/api/auth/github/login?returnTo=${encodeURIComponent(pathname || '/projects')}`;
+
+  function stopCreating() {
+    setCreating(false);
+    setNewName('');
+    setCreateError(null);
+    plusRef.current?.focus();
+  }
+
+  async function createProject(event: FormEvent) {
+    event.preventDefault();
+    const name = newName.trim();
+    if (!name || busy) return;
+    setBusy(true);
+    setCreateError(null);
+    try {
+      const { project } = await projectsApi.create(name);
+      ctx.upsertProject(project);
+      stopCreating();
+      router.push(`/projects/${encodeURIComponent(project.id)}`);
+      onNavigate?.();
+      ctx.openSettings(project.id);
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : 'Couldn’t create the project.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function signOut() {
+    await fetch('/api/auth/github/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => null);
+    window.location.assign('/');
+  }
+
+  function openRepoGraph(projectId: string, repoFullName: string) {
+    if (projectId !== activeId) router.push(`/projects/${encodeURIComponent(projectId)}`);
+    ctx.openRepoGraph(projectId, repoFullName);
+    onNavigate?.();
+  }
+
+  function retryIndex(projectId: string, repo: ProjectRepoRef) {
+    if (!ctx.indexRepo(projectId, repo)) byok.openBYOKModal();
+  }
+
+  const keyLabel =
+    byok.hasActiveKey && byok.settings ? DEFAULT_PROVIDER_MODELS[byok.settings.provider].label : byok.hasPasscode ? 'Passcode' : 'Add key';
+
+  function renderProject(project: Pick<ProjectDoc, 'id' | 'name' | 'repos'>, demo = false) {
+    const active = project.id === activeId;
+    const open = expanded[project.id] ?? active;
+    const listId = `project-repos-${project.id}`;
+    return (
+      <li key={project.id}>
+        <div className={cn('group flex items-center gap-0.5 rounded-md pr-1', active && 'bg-surface shadow-paper')}>
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={listId}
+            aria-label={`Show repositories in ${project.name}`}
+            onClick={() => setExpanded((prev) => ({ ...prev, [project.id]: !open }))}
+            className="focus-ring inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-subtle hover:text-fg"
+          >
+            <ChevronRight className={cn('size-3.5 transition-transform', open && 'rotate-90')} aria-hidden="true" />
+          </button>
+          <Link
+            href={`/projects/${encodeURIComponent(project.id)}${demo ? '?entry=demo' : ''}`}
+            aria-current={active ? 'page' : undefined}
+            onClick={onNavigate}
+            className={cn('focus-ring min-w-0 flex-1 truncate rounded py-1.5 text-[13px]', active ? 'font-medium text-fg' : 'text-fg-muted hover:text-fg')}
+          >
+            {project.name}
+          </Link>
+          {!demo && (
+            <button
+              type="button"
+              aria-label={`Project settings for ${project.name}`}
+              onClick={() => ctx.openSettings(project.id)}
+              className={cn(
+                'focus-ring inline-flex size-6 shrink-0 items-center justify-center rounded-md text-fg-subtle transition-opacity hover:bg-surface-hover hover:text-fg',
+                active ? 'opacity-100' : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100',
+              )}
+            >
+              <Settings className="size-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+        {open && (
+          <ul id={listId} className="mb-1 ml-5 flex flex-col">
+            {project.repos.map((repo) => {
+              const status: RepoIndexStatus = demo ? 'indexed' : repoStatus(project.id, repo, ctx.indexRuns);
+              return (
+                <li key={repo.repoFullName} className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={status !== 'indexed'}
+                    title={status === 'indexed' ? repo.repoFullName : 'Not indexed yet'}
+                    onClick={() => openRepoGraph(project.id, repo.repoFullName)}
+                    className="focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left hover:bg-surface-hover disabled:cursor-default disabled:hover:bg-transparent"
+                  >
+                    <RepoStatusDot status={status} />
+                    <MonoText truncate tone="muted" className="min-w-0 text-meta">
+                      {repo.repoFullName.split('/')[1]}
+                    </MonoText>
+                    {status === 'not_indexed' && !ctx.hasCredentials && <span className="ml-auto shrink-0 text-meta text-fg-subtle">Not indexed</span>}
+                  </button>
+                  {(status === 'failed' || (status === 'not_indexed' && ctx.hasCredentials)) && (
+                    <Button size="sm" variant="ghost" className="h-6 px-1.5" onClick={() => retryIndex(project.id, repo)}>
+                      {status === 'failed' ? 'Failed · Retry' : 'Index'}
+                    </Button>
+                  )}
+                </li>
+              );
+            })}
+            {!demo && (
+              <li>
+                <button
+                  type="button"
+                  onClick={() => ctx.openSettings(project.id)}
+                  className="focus-ring flex items-center gap-1.5 rounded-md px-1.5 py-1 text-meta text-fg-subtle hover:bg-surface-hover hover:text-fg"
+                >
+                  <Plus className="size-3" aria-hidden="true" />
+                  Add repositories
+                </button>
+              </li>
+            )}
+          </ul>
+        )}
+      </li>
+    );
+  }
+
+  const toggle = onToggleCollapsed && (
+    <button
+      type="button"
+      onClick={onToggleCollapsed}
+      aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+      title={`${collapsed ? 'Expand' : 'Collapse'} sidebar ([)`}
+      className="focus-ring inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-hover hover:text-fg"
+    >
+      {collapsed ? <PanelLeftOpen className="size-4" aria-hidden="true" /> : <PanelLeftClose className="size-4" aria-hidden="true" />}
+    </button>
+  );
+
+  if (collapsed) {
+    return (
+      <nav aria-label="Projects" className="flex h-full flex-col items-center gap-2 py-3">
+        <Link href="/" aria-label="SignalSpec home" className="focus-ring rounded-md">
+          <SignalSpecMark className="size-5 text-fg" />
+        </Link>
+        {projects.items.map((project) => (
+          <Link
+            key={project.id}
+            href={`/projects/${encodeURIComponent(project.id)}`}
+            title={project.name}
+            aria-label={project.name}
+            aria-current={project.id === activeId ? 'page' : undefined}
+            className={cn('focus-ring flex size-7 items-center justify-center rounded-md bg-surface-hover font-mono text-2xs text-fg-muted', project.id === activeId && 'bg-surface text-fg shadow-paper')}
+          >
+            {initials(project.name)}
+          </Link>
+        ))}
+        <button
+          type="button"
+          aria-label="New project"
+          onClick={() => {
+            onToggleCollapsed?.();
+            setCreating(true);
+          }}
+          className="focus-ring inline-flex size-7 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-hover hover:text-fg"
+        >
+          <Plus className="size-4" aria-hidden="true" />
+        </button>
+        <span className="mt-auto">{toggle}</span>
+      </nav>
+    );
+  }
+
+  return (
+    <nav aria-label="Projects" className="flex min-h-full flex-col">
+      <div className="flex items-center gap-2 px-3 pb-2 pt-3">
+        <Link href="/" className="focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-md">
+          <SignalSpecMark className="size-5 shrink-0 text-fg" />
+          <span className="truncate text-[13px] font-semibold tracking-tight text-fg">SignalSpec</span>
+        </Link>
+        {toggle}
+      </div>
+
+      <div className="flex flex-1 flex-col gap-4 px-2 pb-3">
+        {signedIn && (
+          <section aria-label="Your projects">
+            <div className="flex items-center justify-between px-1.5 pb-1">
+              <h2 className="text-meta font-medium text-fg-subtle">Projects</h2>
+              <button
+                ref={plusRef}
+                type="button"
+                aria-label="New project"
+                onClick={() => setCreating(true)}
+                className="focus-ring inline-flex size-6 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-hover hover:text-fg"
+              >
+                <Plus className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+            {creating && (
+              <form onSubmit={(event) => void createProject(event)} className="mb-1 px-1">
+                <input
+                  autoFocus
+                  aria-label="New project name"
+                  placeholder="New project name"
+                  value={newName}
+                  maxLength={100}
+                  disabled={busy}
+                  onChange={(event) => setNewName(event.target.value)}
+                  onKeyDown={(event) => event.key === 'Escape' && stopCreating()}
+                  onBlur={() => !newName.trim() && !busy && stopCreating()}
+                  className="focus-ring h-8 w-full rounded-md bg-surface px-2 text-[13px] text-fg shadow-[inset_0_0_0_1px_#D6D3CC] placeholder:text-fg-subtle"
+                />
+                {createError && (
+                  <p role="alert" className="mt-1 text-meta text-danger">
+                    {createError}
+                  </p>
+                )}
+              </form>
+            )}
+            {projects.status === 'loading' && (
+              <div role="status" aria-label="Loading projects" className="flex flex-col gap-1.5 px-1.5 pt-1">
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="h-6 animate-progress-pulse rounded-md bg-surface-hover" />
+                ))}
+              </div>
+            )}
+            {projects.status === 'error' && (
+              <div className="flex items-center gap-2 px-1.5 py-1 text-meta text-fg-muted">
+                Couldn’t load projects
+                <Button size="sm" variant="ghost" onClick={() => void ctx.reloadProjects()}>
+                  Retry
+                </Button>
+              </div>
+            )}
+            {projects.status === 'ready' && projects.items.length === 0 && !creating && (
+              <p className="px-1.5 py-1 text-meta text-fg-subtle">No projects yet.</p>
+            )}
+            <ul className="flex flex-col gap-0.5">{projects.items.map((project) => renderProject(project))}</ul>
+          </section>
+        )}
+
+        <section aria-label="Demo project">
+          <h2 className="px-1.5 pb-1 text-meta font-medium text-fg-subtle">Demo</h2>
+          <ul className="flex flex-col gap-0.5">{renderProject({ id: DEMO_WORKSPACE_ID, name: 'Dub (demo)', repos: [DEMO_REPO] }, true)}</ul>
+        </section>
+      </div>
+
+      <div className="sticky bottom-0 flex flex-col gap-1 border-t border-line bg-canvas px-3 py-2">
+        <Button size="sm" variant="ghost" className="justify-start" onClick={byok.openBYOKModal} title="Bring your own key">
+          <span aria-hidden="true" className={cn('size-1.5 rounded-full', ctx.hasCredentials ? 'bg-success-solid' : 'bg-warning-solid')} />
+          {keyLabel}
+        </Button>
+        {signedIn && githubUser ? (
+          <details className="relative">
+            <summary className="focus-ring flex h-7 cursor-pointer list-none items-center gap-2 rounded-md px-2 text-meta text-fg-muted hover:bg-surface-hover hover:text-fg">
+              {githubUser.avatarUrl && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={githubUser.avatarUrl} alt="" className="size-5 rounded-full" />
+              )}
+              <span className="font-mono">@{githubUser.login}</span>
+            </summary>
+            <div className="absolute bottom-full left-0 mb-1 flex w-full min-w-[180px] flex-col rounded-lg bg-surface p-1 shadow-overlay">
+              <a href={MANAGE_GITHUB_ACCESS_URL} target="_blank" rel="noreferrer" className="focus-ring flex items-center gap-1.5 rounded-md px-2 py-1.5 text-meta text-fg-muted hover:bg-surface-hover hover:text-fg">
+                Manage GitHub access
+                <ArrowUpRight className="size-3" aria-hidden="true" />
+              </a>
+              <button type="button" onClick={() => void signOut()} className="focus-ring rounded-md px-2 py-1.5 text-left text-meta text-fg-muted hover:bg-surface-hover hover:text-fg">
+                Sign out
+              </button>
+            </div>
+          </details>
+        ) : (
+          auth.status === 'ready' && (
+            <a href={loginHref} className={buttonClasses('secondary', 'sm')}>
+              <Github className="size-3.5" aria-hidden="true" />
+              Sign in with GitHub
+            </a>
+          )
+        )}
+      </div>
+    </nav>
+  );
+}

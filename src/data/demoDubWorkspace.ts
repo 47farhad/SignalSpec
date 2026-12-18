@@ -2294,6 +2294,16 @@ const DEMO_WORKSPACE_DOC: WorkspaceDoc = {
   id: DEMO_WORKSPACE_ID,
   ownerType: "demo",
   ownerId: "signalspec-demo",
+  name: "dubinc/dub",
+  repos: [
+    {
+      repoFullName: "dubinc/dub",
+      repoSource: "public",
+      repoSnapshotPath: DEMO_DUB_SNAPSHOT_PATH,
+      defaultBranch: DEMO_REPO_GRAPH.defaultBranch,
+      addedAt: DEMO_CREATED_AT,
+    },
+  ],
   repoSource: "public",
   repoFullName: "dubinc/dub",
   repoSnapshotPath: DEMO_DUB_SNAPSHOT_PATH,
@@ -2307,6 +2317,9 @@ const DEMO_WORKSPACE_DOC: WorkspaceDoc = {
 export const DEMO_DUB_WORKSPACE: HydratedWorkspacePayload = {
   workspace: DEMO_WORKSPACE_DOC,
   repoGraph: DEMO_REPO_GRAPH,
+  repoGraphsByRepo: {
+    "dubinc/dub": DEMO_REPO_GRAPH,
+  },
   latestRun: DEMO_SIGNAL_RUN,
   solutionSetsByClusterId: DEMO_SOLUTION_SETS_BY_CLUSTER_ID,
   compiledSpecsByClusterId: DEMO_COMPILED_SPECS_BY_CLUSTER_ID,

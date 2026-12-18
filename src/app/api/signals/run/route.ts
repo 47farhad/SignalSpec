@@ -12,7 +12,9 @@ import {
 import {
   computeProvisionalEffort,
   deduplicateSignals,
+  parseRepoPath,
   PayloadTooLargeError,
+  qualifyRepoPath,
   quarantineUnverifiedSignals,
   scrubFeedbackInput,
   type UnverifiedSignalCandidate,
@@ -46,6 +48,7 @@ import type {
   ClusterContradiction,
   HydratedWorkspacePayload,
   OpportunityCluster,
+  RepoGraph,
   RunSignalsRequest,
   ScrubResult,
   SignalRunDoc,
@@ -75,6 +78,114 @@ function dedupeStrings(items: string[]): string[] {
     out.push(trimmed);
   }
   return out;
+}
+
+function collectIndexedRepoGraphs(hydrated: HydratedWorkspacePayload): RepoGraph[] {
+  const graphs: RepoGraph[] = [];
+  const seen = new Set<string>();
+
+  for (const ref of hydrated.workspace.repos) {
+    const graph = hydrated.repoGraphsByRepo[ref.repoFullName];
+    if (graph && !seen.has(ref.repoFullName.toLowerCase())) {
+      graphs.push(graph);
+      seen.add(ref.repoFullName.toLowerCase());
+    }
+  }
+  for (const [repoName, graph] of Object.entries(hydrated.repoGraphsByRepo)) {
+    if (!seen.has(repoName.toLowerCase())) {
+      graphs.push(graph);
+      seen.add(repoName.toLowerCase());
+    }
+  }
+  if (graphs.length === 0 && hydrated.repoGraph) {
+    graphs.push(hydrated.repoGraph);
+  }
+  return graphs;
+}
+
+function createMappedModuleNormalizer(params: {
+  isMultiRepo: boolean;
+  primaryRepoFullName: string;
+  indexedRepoGraphs: RepoGraph[];
+  projectRepoNames: string[];
+}): (raw: string) => string {
+  const { isMultiRepo, primaryRepoFullName, indexedRepoGraphs, projectRepoNames } =
+    params;
+
+  if (!isMultiRepo) {
+    return (raw: string) => normalizeRepoPath(raw);
+  }
+
+  const canonicalRepoByLower = new Map<string, string>();
+  for (const name of projectRepoNames) {
+    if (name.trim()) canonicalRepoByLower.set(name.trim().toLowerCase(), name.trim());
+  }
+  for (const g of indexedRepoGraphs) {
+    if (g.repoFullName.trim()) {
+      canonicalRepoByLower.set(g.repoFullName.toLowerCase(), g.repoFullName);
+    }
+  }
+
+  const reposByManifestPathLower = new Map<string, string[]>();
+  const reposByModuleIdLower = new Map<string, string[]>();
+  const addOwner = (map: Map<string, string[]>, key: string, repo: string) => {
+    const arr = map.get(key);
+    if (arr) {
+      if (!arr.includes(repo)) arr.push(repo);
+    } else {
+      map.set(key, [repo]);
+    }
+  };
+
+  for (const g of indexedRepoGraphs) {
+    for (const p of g.canonicalManifest) {
+      const norm = normalizeRepoPath(p);
+      if (norm) addOwner(reposByManifestPathLower, norm.toLowerCase(), g.repoFullName);
+    }
+    for (const mod of g.moduleMap) {
+      if (mod.id.trim()) {
+        addOwner(reposByModuleIdLower, mod.id.trim().toLowerCase(), g.repoFullName);
+      }
+    }
+  }
+
+  const fallbackRepo =
+    primaryRepoFullName.trim() || indexedRepoGraphs[0]?.repoFullName || "";
+
+  return (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+
+    const parsed = parseRepoPath(trimmed);
+    const relPath = parsed.path;
+    if (!relPath) return "";
+
+    // A qualifier naming a repo outside the project (LLM hallucination) is ignored and resolved like an unqualified path.
+    let targetRepo: string | null =
+      parsed.qualified && parsed.repoFullName
+        ? (canonicalRepoByLower.get(parsed.repoFullName.toLowerCase()) ?? null)
+        : null;
+    if (!targetRepo) {
+      const byPath = reposByManifestPathLower.get(relPath.toLowerCase());
+      if (byPath && byPath.length === 1) {
+        targetRepo = byPath[0];
+      } else {
+        const byMod = reposByModuleIdLower.get(relPath.toLowerCase());
+        if (byMod && byMod.length === 1) {
+          targetRepo = byMod[0];
+        } else {
+          targetRepo = fallbackRepo || null;
+        }
+      }
+    }
+
+    if (!targetRepo) return relPath;
+    try {
+      return qualifyRepoPath(targetRepo, relPath);
+    } catch {
+      return relPath;
+    }
+  };
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
@@ -160,16 +271,29 @@ export async function POST(req: NextRequest): Promise<Response> {
     );
   }
 
-  if (!hydrated.workspace.repoSnapshotPath || !hydrated.repoGraph) {
+  const indexedRepoGraphs = collectIndexedRepoGraphs(hydrated);
+  if (indexedRepoGraphs.length === 0) {
     return NextResponse.json(
       {
         error:
-          "Repository must be indexed (Stage 0) before running customer signal analysis.",
+          "At least one repository must be indexed (Stage 0) before running customer signal analysis.",
         code: "REPO_NOT_INDEXED",
       },
       { status: 400 },
     );
   }
+
+  const primaryRepoFullName =
+    hydrated.workspace.repoFullName || indexedRepoGraphs[0].repoFullName;
+  const repoGraph = hydrated.repoGraph ?? indexedRepoGraphs[0];
+  const isMultiRepo =
+    hydrated.workspace.repos.length > 1 || indexedRepoGraphs.length > 1;
+  const normalizeMappedModule = createMappedModuleNormalizer({
+    isMultiRepo,
+    primaryRepoFullName,
+    indexedRepoGraphs,
+    projectRepoNames: hydrated.workspace.repos.map((r) => r.repoFullName),
+  });
 
   // 2. Pre-flight deterministic scrubbing & 150 KB ceiling check BEFORE opening SSE stream
   let scrubResult: ScrubResult;
@@ -254,8 +378,6 @@ export async function POST(req: NextRequest): Promise<Response> {
     );
   }
 
-  const repoGraph = hydrated.repoGraph;
-
   return createSSEResponse(
     async (emit, signal) => {
       if (signal.aborted) return;
@@ -285,6 +407,8 @@ export async function POST(req: NextRequest): Promise<Response> {
       const extractPrompt = buildStage1ExtractionPrompt({
         scrubbedBuffer: scrubResult.scrubbedBuffer,
         repoGraph,
+        repoGraphs: isMultiRepo ? indexedRepoGraphs : undefined,
+        qualifyPaths: isMultiRepo,
       });
 
       const extracted = await generateStructuredObject({
@@ -318,7 +442,7 @@ export async function POST(req: NextRequest): Promise<Response> {
             sentiment: item.sentiment,
             capabilityRelation: item.capabilityRelation,
             mappedModules: dedupeStrings(
-              item.mappedModules.map(normalizeRepoPath),
+              item.mappedModules.map(normalizeMappedModule),
             ),
           };
         },
@@ -432,6 +556,8 @@ export async function POST(req: NextRequest): Promise<Response> {
         const clusterPrompt = buildStage2ClusteringPrompt({
           signals: activeSignals,
           repoGraph,
+          repoGraphs: isMultiRepo ? indexedRepoGraphs : undefined,
+          qualifyPaths: isMultiRepo,
         });
 
         const clustered = await generateStructuredObject({
@@ -478,7 +604,7 @@ export async function POST(req: NextRequest): Promise<Response> {
             usedSlugs.add(slug);
 
             const mappedModules = dedupeStrings(
-              raw.mappedModules.map(normalizeRepoPath),
+              raw.mappedModules.map(normalizeMappedModule),
             );
 
             let contradiction: ClusterContradiction | null = null;

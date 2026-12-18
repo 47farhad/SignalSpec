@@ -14,13 +14,14 @@ export interface DrawerShellProps {
   meta?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
-  width?: 'md' | 'lg' | 'xl';
+  width?: 'md' | 'lg' | 'xl' | 'xxl';
+  side?: 'right' | 'left';
   className?: string;
 }
 
-const WIDTHS = { md: 'max-w-md', lg: 'max-w-xl', xl: 'max-w-3xl' } as const;
+const WIDTHS = { md: 'max-w-md', lg: 'max-w-xl', xl: 'max-w-3xl', xxl: 'max-w-5xl' } as const;
 
-/** Right-hand slide-over (Evidence Drawer, RepoGraph Drawer, quick BYOK). */
+/** Slide-over (Evidence Drawer, RepoGraph Drawer, quick BYOK; `side="left"` for the mobile projects sidebar). */
 export function DrawerShell({
   open,
   onClose,
@@ -30,6 +31,7 @@ export function DrawerShell({
   children,
   footer,
   width = 'lg',
+  side = 'right',
   className,
 }: DrawerShellProps) {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -41,7 +43,7 @@ export function DrawerShell({
 
   return (
     <div className="fixed inset-0 z-50">
-      <div aria-hidden="true" className="absolute inset-0 animate-fade-in bg-black/60" onClick={onClose} />
+      <div aria-hidden="true" className="absolute inset-0 animate-fade-in bg-scrim/30" onClick={onClose} />
       <div
         ref={panelRef}
         role="dialog"
@@ -50,21 +52,22 @@ export function DrawerShell({
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         className={cn(
-          'absolute inset-y-0 right-0 flex w-full animate-drawer-in flex-col border-l border-line-strong bg-surface shadow-overlay focus:outline-none',
+          'absolute inset-y-0 flex w-full animate-drawer-in flex-col bg-surface shadow-overlay focus:outline-none sm:inset-y-2 sm:w-[calc(100%-1rem)] sm:rounded-paper',
+          side === 'left' ? 'left-0 sm:left-2' : 'right-0 sm:right-2',
           WIDTHS[width],
           className,
         )}
       >
-        <header className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
+        <header className="flex items-start justify-between gap-4 px-6 pb-3 pt-5">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h2 id={titleId} className="truncate text-sm font-semibold text-fg">
+              <h2 id={titleId} className="truncate text-lead font-semibold text-fg">
                 {title}
               </h2>
               {meta}
             </div>
             {description && (
-              <p id={descriptionId} className="mt-1 text-xs leading-relaxed text-fg-muted">
+              <p id={descriptionId} className="mt-1 max-w-prose text-meta text-fg-subtle">
                 {description}
               </p>
             )}
@@ -73,14 +76,16 @@ export function DrawerShell({
             type="button"
             onClick={onClose}
             aria-label="Close panel"
-            className="focus-ring -m-1 rounded-md p-1 text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
+            className="focus-ring -mr-2 -mt-1 inline-flex size-8 shrink-0 items-center justify-center rounded-md text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
           >
             <X className="size-4" aria-hidden="true" />
           </button>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">{children}</div>
         {footer && (
-          <footer className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">{footer}</footer>
+          <footer className="flex items-center justify-end gap-2 border-t border-line bg-surface-raised px-6 py-3 sm:rounded-b-paper">
+            {footer}
+          </footer>
         )}
       </div>
     </div>

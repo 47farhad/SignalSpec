@@ -7,12 +7,13 @@ import type {
   ClusterMutationAction,
   ClusterScoreResult,
   OpportunityCluster,
-  RepoGraph,
   SignalUnit,
   StrategyLens,
 } from '@/types/signalspec';
+import { STRATEGY_LENS_CONFIG } from '@/lib/constants';
 import { Badge, Button, Input, MonoText, SegmentedControl, cn, type BadgeTone } from '@/components/ui';
 import { CitationChip } from '@/components/evidence/CitationChip';
+import { RepoChip, splitRepoPath } from '@/components/projects/RepoChip';
 import { StrategyLensSwitcher } from './StrategyLensSwitcher';
 
 export interface OpportunityQueuePaneProps {
@@ -24,15 +25,17 @@ export interface OpportunityQueuePaneProps {
   onSelectCluster: (clusterId: string) => void;
   signalsById: Record<string, SignalUnit>;
   onSelectCitation: (signalId: string) => void;
-  repoGraph: RepoGraph | null;
+  /** Canonical manifest paths (qualified `owner/repo:path` once a project has several repos). */
+  manifest: string[];
+  primaryRepoFullName: string;
   onClusterAction: (action: ClusterMutationAction) => void;
   emptyState?: ReactNode;
 }
 
 export const CAPABILITY_LABELS: Record<CapabilityRelation, { label: string; tone: BadgeTone }> = {
-  bug_in_existing_flow: { label: 'Bug in Flow', tone: 'danger' },
-  missing_capability: { label: 'Missing Capability', tone: 'neutral' },
-  user_misunderstanding: { label: 'User Misunderstanding', tone: 'neutral' },
+  bug_in_existing_flow: { label: 'Bug in flow', tone: 'danger' },
+  missing_capability: { label: 'Missing capability', tone: 'neutral' },
+  user_misunderstanding: { label: 'User misunderstanding', tone: 'neutral' },
 };
 
 const MAX_CARD_CHIPS = 5;
@@ -79,7 +82,8 @@ export function OpportunityQueuePane({
   onSelectCluster,
   signalsById,
   onSelectCitation,
-  repoGraph,
+  manifest,
+  primaryRepoFullName,
   onClusterAction,
   emptyState,
 }: OpportunityQueuePaneProps) {
@@ -108,24 +112,24 @@ export function OpportunityQueuePane({
   useReorderAnimation(listRef, rankedClusters.map((r) => r.clusterId).join('|'));
 
   return (
-    <section aria-label="Prioritized opportunity queue" className="flex flex-col">
-      <div className="sticky top-0 z-10 flex flex-col gap-2 border-b border-line bg-canvas/95 px-4 py-3 backdrop-blur">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-xs font-medium uppercase tracking-wider text-fg-subtle">Opportunity Queue</h2>
-          <MonoText tone="subtle" className="text-2xs">
-            {rankedClusters.length} clusters
-          </MonoText>
+    <section aria-label="Prioritized issues" className="flex flex-col">
+      <div className="sticky top-0 z-10 flex flex-col gap-2.5 bg-canvas/95 px-4 pb-3 pt-4 backdrop-blur-sm">
+        <div className="flex items-baseline justify-between gap-2">
+          <h2 className="text-[13px] font-semibold text-fg">Issues</h2>
+          <span className="text-meta tabular-nums text-fg-subtle">
+            {rankedClusters.length} {rankedClusters.length === 1 ? 'issue' : 'issues'}
+          </span>
         </div>
-        <StrategyLensSwitcher value={activeLens} onChange={onLensChange} />
-        <p className="font-mono text-2xs text-fg-subtle">
-          Priority = Σ(w<sub>type</sub> · w<sub>seg</sub>) / E<sup>α</sup>
+        <StrategyLensSwitcher value={activeLens} onChange={onLensChange} fullWidth />
+        <p aria-live="polite" className="text-meta text-fg-subtle">
+          {STRATEGY_LENS_CONFIG[activeLens].description}
         </p>
       </div>
 
       {rankedClusters.length === 0 ? (
         emptyState
       ) : (
-        <ol ref={listRef} className="flex flex-col gap-2 p-3">
+        <ol ref={listRef} className="flex flex-col gap-0.5 px-2 pb-4">
           {rankedClusters.map((score) => {
             const cluster = clustersById.get(score.clusterId);
             if (!cluster) return null;
@@ -141,7 +145,8 @@ export function OpportunityQueuePane({
                   onSelectCitation={onSelectCitation}
                   overrideOpen={overrideClusterId === cluster.id}
                   onToggleOverride={() => setOverrideClusterId((id) => (id === cluster.id ? null : cluster.id))}
-                  repoGraph={repoGraph}
+                  manifest={manifest}
+                  primaryRepoFullName={primaryRepoFullName}
                   otherClusters={clusters.filter((c) => c.id !== cluster.id)}
                   onClusterAction={(action) => {
                     onClusterAction(action);
@@ -174,20 +179,21 @@ interface ClusterCardProps {
   onSelectCitation: (signalId: string) => void;
   overrideOpen: boolean;
   onToggleOverride: () => void;
-  repoGraph: RepoGraph | null;
+  manifest: string[];
+  primaryRepoFullName: string;
   otherClusters: OpportunityCluster[];
   onClusterAction: (action: ClusterMutationAction) => void;
 }
 
 export function EffortBadge({ effort }: { effort: ClusterScoreResult['effort'] }) {
   return effort.stage === 'verified' ? (
-    <Badge mono tone="success" title="Verified from Stage 4 impacted files">
+    <span className="tabular-nums text-success" title="Verified from impacted files">
       Verified E1 {effort.score.toFixed(1)}
-    </Badge>
+    </span>
   ) : (
-    <Badge mono title="Provisional from mapped modules">
+    <span className="tabular-nums" title="Estimated from mapped modules">
       Est. E0 {effort.score.toFixed(1)}
-    </Badge>
+    </span>
   );
 }
 
@@ -198,7 +204,7 @@ function RankDelta({ delta }: { delta: number }) {
     <span
       className={cn(
         'inline-flex animate-fade-in items-center gap-0.5 rounded px-1 font-mono text-2xs tabular-nums',
-        up ? 'bg-sky-400/10 text-sky-300' : 'bg-white/[0.04] text-fg-subtle',
+        up ? 'bg-info-bg text-info' : 'bg-surface-hover text-fg-subtle',
       )}
       aria-label={up ? `Moved up ${delta}` : `Moved down ${-delta}`}
     >
@@ -218,50 +224,73 @@ function ClusterCard({
   onSelectCitation,
   overrideOpen,
   onToggleOverride,
-  repoGraph,
+  manifest,
+  primaryRepoFullName,
   otherClusters,
   onClusterAction,
 }: ClusterCardProps) {
   const capability = CAPABILITY_LABELS[cluster.dominantCapabilityRelation];
+  const repos = [...new Set(cluster.mappedModules.map((m) => splitRepoPath(m, primaryRepoFullName).repoFullName).filter(Boolean))];
   const chips = cluster.signalIds.slice(0, MAX_CARD_CHIPS);
 
   return (
     <article
       className={cn(
-        'group rounded-xl border bg-surface transition-colors duration-150',
-        selected ? 'border-sky-400/40 bg-surface-raised shadow-[inset_2px_0_0_rgba(56,189,248,0.8)]' : 'border-line hover:border-line-strong',
+        'group rounded-xl transition-[background-color,box-shadow] duration-150',
+        selected
+          ? 'bg-surface shadow-[inset_2px_0_0_#2563EB,0_0_0_1px_rgba(28,25,23,0.06),0_6px_16px_-4px_rgba(28,25,23,0.08)]'
+          : 'hover:bg-surface/60',
       )}
     >
-      <button type="button" onClick={onSelect} aria-current={selected || undefined} className="focus-ring block w-full rounded-xl px-3.5 pb-2 pt-3 text-left">
+      <button type="button" onClick={onSelect} aria-current={selected || undefined} className="focus-ring block w-full rounded-xl px-3 pb-1.5 pt-3 text-left">
         <div className="flex items-start gap-2.5">
-          <span className={cn('mt-px font-mono text-xs tabular-nums', selected ? 'text-sky-300' : 'text-fg-subtle')}>#{score.rank}</span>
-          <h3 className="min-w-0 flex-1 text-[13px] font-medium leading-snug text-fg">{cluster.title}</h3>
+          <span className={cn('mt-px w-6 shrink-0 font-mono text-meta tabular-nums', selected ? 'text-info' : 'text-fg-subtle')}>#{score.rank}</span>
+          <h3 className="line-clamp-2 min-w-0 flex-1 text-[13px] font-medium leading-snug text-fg">{cluster.title}</h3>
           <RankDelta delta={delta} />
         </div>
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 pl-6">
-          <span className="inline-flex h-5 items-center gap-1 rounded border border-line bg-canvas px-1.5 font-mono text-2xs tabular-nums">
-            <span className="text-fg-subtle">P</span>
-            <span className="text-fg">{score.priorityScore.toFixed(2)}</span>
-          </span>
-          <EffortBadge effort={score.effort} />
-          <Badge mono title="Deduplicated accounts">
-            {score.effectiveAccountCount} accts
-          </Badge>
-          <Badge tone={capability.tone}>{capability.label}</Badge>
-        </div>
-        {cluster.contradiction && (
-          <div className="mt-2 pl-6">
-            <Badge tone="warning" className="max-w-full">
-              <TriangleAlert className="size-3 shrink-0" aria-hidden="true" />
-              <span className="truncate">
-                Contradiction: {cluster.contradiction.sideALabel} vs {cluster.contradiction.sideBLabel}
+        <div className="mt-1.5 flex items-start gap-3 pl-[34px]">
+          <p className="min-w-0 flex-1 text-meta text-fg-subtle">
+            <span className="tabular-nums" title="Deduplicated accounts">
+              {score.effectiveAccountCount} accts
+            </span>
+            {' · '}
+            <EffortBadge effort={score.effort} />
+            {' · '}
+            <span className="inline-flex items-center gap-1">
+              {cluster.dominantCapabilityRelation === 'bug_in_existing_flow' && (
+                <span aria-hidden="true" className="size-1.5 rounded-full bg-danger-solid" />
+              )}
+              {capability.label}
+            </span>
+            {repos.length > 0 && (
+              <>
+                {' · '}
+                <span title={repos.join(', ')}>
+                  <RepoChip repoFullName={repos[0]} />
+                  {repos.length > 1 && <span className="ml-1 font-mono text-2xs">+{repos.length - 1}</span>}
+                </span>
+              </>
+            )}
+            {cluster.contradiction && (
+              <span
+                className="ml-2 inline-flex items-center gap-1 text-warning"
+                title={`${cluster.contradiction.sideALabel} vs ${cluster.contradiction.sideBLabel}`}
+              >
+                <TriangleAlert className="size-3 shrink-0" aria-hidden="true" />
+                Tension
               </span>
-            </Badge>
-          </div>
-        )}
+            )}
+          </p>
+          <span
+            className={cn('shrink-0 font-mono text-[13px] tabular-nums', selected ? 'text-fg' : 'text-fg-muted')}
+            title={`Priority score under ${STRATEGY_LENS_CONFIG[score.lens].label}`}
+          >
+            {score.priorityScore.toFixed(2)}
+          </span>
+        </div>
       </button>
 
-      <div className="flex items-center gap-1 px-3.5 pb-2.5 pl-[38px]">
+      <div className="flex items-center gap-1 px-3 pb-2.5 pl-[46px]">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
           {chips.map((id) => (
             <CitationChip key={id} signalId={id} signal={signalsById[id]} onSelect={onSelectCitation} />
@@ -290,7 +319,8 @@ function ClusterCard({
           cluster={cluster}
           score={score}
           signalsById={signalsById}
-          repoGraph={repoGraph}
+          manifest={manifest}
+          primaryRepoFullName={primaryRepoFullName}
           otherClusters={otherClusters}
           onClusterAction={onClusterAction}
         />
@@ -309,18 +339,19 @@ interface OverridePanelProps {
   cluster: OpportunityCluster;
   score: ClusterScoreResult;
   signalsById: Record<string, SignalUnit>;
-  repoGraph: RepoGraph | null;
+  manifest: string[];
+  primaryRepoFullName: string;
   otherClusters: OpportunityCluster[];
   onClusterAction: (action: ClusterMutationAction) => void;
 }
 
 const selectClasses =
-  'focus-ring h-8 w-full min-w-0 rounded-md border border-line bg-canvas px-2 text-xs text-fg transition-colors hover:border-line-strong';
+  'focus-ring h-8 w-full min-w-0 rounded-md bg-surface px-2 text-[13px] text-fg shadow-[inset_0_0_0_1px_#D6D3CC] transition-shadow hover:shadow-[inset_0_0_0_1px_#A8A29E]';
 
 function OverridePanel(props: OverridePanelProps) {
   const [tab, setTab] = useState<OverrideTab>('modules');
   return (
-    <div className="animate-fade-in border-t border-line px-3.5 py-3">
+    <div className="mx-3 mb-3 mt-1 animate-fade-in rounded-lg bg-surface-sunken p-3">
       <SegmentedControl
         aria-label="Override type"
         size="sm"
@@ -342,9 +373,8 @@ function OverridePanel(props: OverridePanelProps) {
   );
 }
 
-function ModulesEditor({ cluster, score, repoGraph, onClusterAction }: OverridePanelProps) {
+function ModulesEditor({ cluster, score, manifest, primaryRepoFullName, onClusterAction }: OverridePanelProps) {
   const [query, setQuery] = useState('');
-  const manifest = useMemo(() => repoGraph?.canonicalManifest ?? [], [repoGraph]);
   const manifestSet = useMemo(() => new Set(manifest), [manifest]);
   const modules = cluster.mappedModules;
 
@@ -364,28 +394,38 @@ function ModulesEditor({ cluster, score, repoGraph, onClusterAction }: OverrideP
 
   return (
     <div className="flex flex-col gap-2.5">
-      <div className="flex items-center justify-between text-2xs text-fg-subtle">
-        <span>Mapped modules drive E0 live</span>
-        <EffortBadge effort={score.effort} />
+      <div className="flex items-center justify-between text-meta text-fg-subtle">
+        <span>Mapped modules drive effort live</span>
+        <span className="font-mono text-fg-muted">
+          <EffortBadge effort={score.effort} />
+        </span>
       </div>
       <ul className="flex flex-col gap-1">
-        {modules.map((path) => (
-          <li key={path} className="group/row flex items-center gap-2 rounded-md bg-canvas px-2 py-1">
-            <MonoText tone="muted" className="min-w-0 flex-1 break-all text-2xs" title={path}>
-              {path}
-            </MonoText>
-            {repoGraph && !manifestSet.has(path) && <Badge tone="warning">Not in manifest</Badge>}
-            <button
-              type="button"
-              onClick={() => commit(modules.filter((m) => m !== path))}
-              aria-label={`Remove ${path}`}
-              className="focus-ring rounded p-0.5 text-fg-subtle transition-colors hover:text-rose-300"
-            >
-              <X className="size-3" aria-hidden="true" />
-            </button>
-          </li>
-        ))}
-        {modules.length === 0 && <li className="text-2xs text-fg-subtle">No modules mapped.</li>}
+        {modules.map((path) => {
+          const parsed = splitRepoPath(path, primaryRepoFullName);
+          const inManifest =
+            manifestSet.has(path) ||
+            manifestSet.has(parsed.path) ||
+            (parsed.repoFullName ? manifestSet.has(`${parsed.repoFullName}:${parsed.path}`) : false);
+          return (
+            <li key={path} className="group/row flex items-center gap-2 rounded-md bg-surface px-2 py-1">
+              <RepoChip repoFullName={parsed.repoFullName} />
+              <MonoText tone="muted" className="min-w-0 flex-1 break-all text-meta" title={path}>
+                {parsed.path}
+              </MonoText>
+              {manifest.length > 0 && !inManifest && <Badge tone="warning">Not in manifest</Badge>}
+              <button
+                type="button"
+                onClick={() => commit(modules.filter((m) => m !== path))}
+                aria-label={`Remove ${path}`}
+                className="focus-ring rounded p-0.5 text-fg-subtle transition-colors hover:text-danger"
+              >
+                <X className="size-3" aria-hidden="true" />
+              </button>
+            </li>
+          );
+        })}
+        {modules.length === 0 && <li className="text-meta text-fg-subtle">No modules mapped.</li>}
       </ul>
       <form
         className="flex gap-1.5"
@@ -401,13 +441,13 @@ function ModulesEditor({ cluster, score, repoGraph, onClusterAction }: OverrideP
         </Button>
       </form>
       {suggestions.length > 0 && (
-        <ul className="flex flex-col overflow-hidden rounded-md border border-line">
+        <ul className="flex flex-col overflow-hidden rounded-md bg-surface shadow-raised">
           {suggestions.map((path) => (
             <li key={path}>
               <button
                 type="button"
                 onClick={() => add(path)}
-                className="focus-ring block w-full break-all px-2 py-1 text-left font-mono text-2xs text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+                className="focus-ring block w-full break-all px-2 py-1 text-left font-mono text-meta text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
               >
                 {path}
               </button>
@@ -423,8 +463,8 @@ function MergeEditor({ cluster, otherClusters, onClusterAction }: OverridePanelP
   const [targetId, setTargetId] = useState(otherClusters[0]?.id ?? '');
   return (
     <div className="flex flex-col gap-2.5">
-      <p className="text-2xs leading-relaxed text-fg-subtle">
-        Absorb <MonoText tone="muted" className="text-2xs">{cluster.id}</MonoText> and its {cluster.signalIds.length} signals into another
+      <p className="text-meta text-fg-subtle">
+        Absorb <MonoText tone="muted" className="text-meta">{cluster.id}</MonoText> and its {cluster.signalIds.length} signals into another
         cluster. Modules are unioned and the score recomputes instantly.
       </p>
       <select aria-label="Merge target cluster" value={targetId} onChange={(e) => setTargetId(e.target.value)} className={selectClasses}>
@@ -471,12 +511,12 @@ function SplitEditor({ cluster, signalsById, otherClusters, onClusterAction }: O
       <ul className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
         {cluster.signalIds.map((id) => (
           <li key={id}>
-            <label className="flex cursor-pointer items-start gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-surface-hover">
-              <input type="checkbox" checked={picked.includes(id)} onChange={() => toggle(id)} className="mt-0.5 accent-sky-400" />
+            <label className="flex cursor-pointer items-start gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-surface">
+              <input type="checkbox" checked={picked.includes(id)} onChange={() => toggle(id)} className="mt-0.5 accent-info-solid" />
               <MonoText tone="info" className="text-2xs">
                 {id}
               </MonoText>
-              <span className="line-clamp-2 min-w-0 flex-1 text-2xs leading-relaxed text-fg-muted">{signalsById[id]?.verbatimQuote ?? '—'}</span>
+              <span className="line-clamp-2 min-w-0 flex-1 text-meta text-fg-muted">{signalsById[id]?.verbatimQuote ?? '—'}</span>
             </label>
           </li>
         ))}
@@ -490,13 +530,13 @@ function SplitEditor({ cluster, signalsById, otherClusters, onClusterAction }: O
         ))}
       </select>
       {destination === 'new' && (
-        <Input aria-label="New cluster title" placeholder="New cluster title" value={title} onChange={(e) => setTitle(e.target.value)} className="h-8 text-xs" />
+        <Input aria-label="New cluster title" placeholder="New cluster title" value={title} onChange={(e) => setTitle(e.target.value)} className="h-8" />
       )}
       <Button size="sm" variant="secondary" disabled={!valid} onClick={submit}>
         <Scissors className="size-3.5" aria-hidden="true" />
         Split {picked.length || ''} signal{picked.length === 1 ? '' : 's'} out
       </Button>
-      {picked.length > 0 && !valid && <p className="text-2xs text-amber-300">Leave at least one signal in {cluster.id}.</p>}
+      {picked.length > 0 && !valid && <p className="text-meta text-warning">Leave at least one signal in {cluster.id}.</p>}
     </div>
   );
 }

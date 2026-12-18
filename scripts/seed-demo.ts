@@ -54,6 +54,8 @@ async function seedDemoWorkspace(): Promise<void> {
     id: workspace.id,
     ownerType: workspace.ownerType,
     ownerId: workspace.ownerId,
+    name: workspace.name,
+    repos: workspace.repos,
     repoSource: workspace.repoSource,
     repoFullName: workspace.repoFullName,
     repoSnapshotPath: snapshotPath,

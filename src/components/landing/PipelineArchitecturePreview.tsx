@@ -84,7 +84,7 @@ export function PipelineArchitecturePreview() {
                   {step.detail}
                 </MonoText>
               </button>
-              {selected && <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-px bg-sky-400" />}
+              {selected && <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-px bg-info-solid" />}
               {i < STEPS.length - 1 && (
                 <ChevronRight
                   aria-hidden="true"
@@ -161,7 +161,7 @@ function RepoPanel() {
       }
     >
       <div className="flex flex-col gap-3">
-        <div className="divide-y divide-line rounded-lg border border-line bg-canvas">
+        <div className="divide-y divide-line rounded-lg border border-line bg-surface-sunken">
           {REPO_ROWS.map((row) => (
             <Row key={row.path}>
               <MonoText tone="subtle" className="w-5 shrink-0 text-2xs">
@@ -215,7 +215,7 @@ function SignalPanel() {
       }
     >
       <div className="flex flex-col gap-3">
-        <figure className="rounded-lg border border-line bg-canvas p-4">
+        <figure className="rounded-lg border border-line bg-surface-sunken p-4">
           <div className="mb-3 flex flex-wrap items-center gap-1.5">
             <Badge tone="info" mono>
               [{quote.id}]
@@ -232,7 +232,7 @@ function SignalPanel() {
           <figcaption className="mt-2 font-mono text-2xs text-fg-subtle">— {quote.sourceLabel}</figcaption>
         </figure>
         {cluster.contradiction && (
-          <div className="flex items-start gap-3 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2.5 text-xs leading-relaxed">
+          <div className="flex items-start gap-3 rounded-lg border border-warning-line bg-warning-bg px-3 py-2.5 text-xs leading-relaxed">
             <Badge tone="warning" mono>
               contradiction
             </Badge>
@@ -297,7 +297,7 @@ function PriorityPanel() {
         </div>
       }
     >
-      <div className="overflow-hidden rounded-lg border border-line bg-canvas">
+      <div className="overflow-hidden rounded-lg border border-line bg-surface-sunken">
         <div className="divide-y divide-line">
           {rows.map((r) => (
             <Row key={r.ids.join()}>
@@ -362,7 +362,7 @@ function VerifyPanel() {
       }
     >
       <div className="flex flex-col gap-3">
-        <div className="divide-y divide-line rounded-lg border border-line bg-canvas">
+        <div className="divide-y divide-line rounded-lg border border-line bg-surface-sunken">
           <Row className="justify-between">
             <span className="min-w-0 truncate text-xs text-fg" title={option.title}>
               Option {option.tier} · {option.title}
@@ -393,7 +393,7 @@ function VerifyPanel() {
             </Row>
           )}
         </div>
-        <div className="flex flex-col gap-2.5 rounded-lg border border-line bg-canvas p-3">
+        <div className="flex flex-col gap-2.5 rounded-lg border border-line bg-surface-sunken p-3">
           {solutionSet.decisionGates.map((gate) => {
             const choice = compiled.activeGateChoices[gate.id];
             return (
@@ -437,7 +437,7 @@ function HandoffPanel() {
       }
     >
       <div className="grid gap-3 sm:grid-cols-2">
-        <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-line bg-canvas p-3">
+        <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-line bg-surface-sunken p-3">
           <span className="text-xs font-medium text-fg">Coding agent</span>
           <MonoText tone="muted" truncate title={SPEC_PATH}>
             {SPEC_PATH}
@@ -450,7 +450,7 @@ function HandoffPanel() {
             <Kbd>C</Kbd> copy command
           </span>
         </div>
-        <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-line bg-canvas p-3">
+        <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-line bg-surface-sunken p-3">
           <span className="text-xs font-medium text-fg">Engineer packet</span>
           <ul className="flex flex-col gap-1.5 font-mono text-2xs tabular-nums text-fg-muted">
             <li>## Problem · evidence {citeList(option.resolvedSignalIds.slice(0, 3))} …</li>

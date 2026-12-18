@@ -5,6 +5,7 @@ import type {
   AuthMeResponse,
   CompiledSpecOutput,
   LocalBridgeLaunchResponse,
+  ImpactedFile,
   OpportunityCluster,
   SignalRunDoc,
   SignalUnit,
@@ -147,7 +148,7 @@ function renderPanel(spec: CompiledSpecOutput = makeSpec()) {
   );
 }
 
-function stubFetch(me: AuthMeResponse, launch?: LocalBridgeLaunchResponse) {
+function stubFetch(me: Omit<AuthMeResponse, 'githubOAuthConfigured'>, launch?: LocalBridgeLaunchResponse) {
   const fn = vi.fn(async (url: string) => {
     const body = url === '/api/auth/me' ? me : launch;
     return { ok: true, status: 200, json: async () => body } as Response;
@@ -387,5 +388,57 @@ describe('DualHandoffPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy Engineer Packet' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('# Engineering Handoff Packet'));
+  });
+
+  describe('across several repositories', () => {
+    const file = (path: string, repoFullName?: string): ImpactedFile => ({ path, repoFullName, isNewFile: false, changeType: 'modify', changeSummary: 'Change' });
+    const multiSpec = () =>
+      makeSpec({ sections: { ...makeSpec().sections, impactedFiles: [file('src/invites.ts'), file('src/jobs/invite.ts', 'acme/api'), file('src/mail.ts', 'acme/api')] } });
+
+    it('renders one CLI well per repo with a repo-scoped command and copy label', async () => {
+      stubFetch({ authenticated: false, localBridgeEnabled: true, localBridgeToken: 'tok' });
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      renderPanel(multiSpec());
+
+      const wells = screen.getAllByTestId('cli-command');
+      expect(wells.map((w) => w.dataset.repo)).toEqual(['acme/app', 'acme/api']);
+      expect(wells[1]).toHaveTextContent('.claude/specs/invite-permissions.md. Only change files in acme/api.');
+      expect(screen.getByText('acme/api · 2 files')).toBeInTheDocument();
+      expect(screen.getByText(/Save the spec in each repository/)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Copy CLI Command for acme/api' }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Only change files in acme/api.')));
+    });
+
+    it('limits the local bridge to single-repo issues', async () => {
+      stubFetch({ authenticated: false, localBridgeEnabled: true, localBridgeToken: 'tok' });
+      renderPanel(multiSpec());
+      expect(screen.getByText(/runs one repository at a time/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Launch via Local Agent Bridge' })).not.toBeInTheDocument();
+    });
+
+    it('offers one pre-filled GitHub issue link per repo', () => {
+      stubFetch({ authenticated: false, localBridgeEnabled: false });
+      renderPanel(multiSpec());
+      fireEvent.click(screen.getByRole('radio', { name: '2. Hand Off to Engineer' }));
+
+      const api = screen.getByRole('link', { name: 'Open Pre-Filled GitHub Issue in acme/api' });
+      expect(api).toHaveTextContent('Open GitHub issue in api');
+      expect(api.getAttribute('href')).toMatch(/^https:\/\/github\.com\/acme\/api\/issues\/new\?/);
+      expect(screen.getByRole('link', { name: 'Open Pre-Filled GitHub Issue in acme/app' })).toBeInTheDocument();
+    });
+
+    it('targets the non-primary repo when a single-repo issue touches only a secondary repo', () => {
+      stubFetch({ authenticated: false, localBridgeEnabled: false });
+      const secondaryOnly = makeSpec({
+        sections: { ...makeSpec().sections, impactedFiles: [file('src/jobs/invite.ts', 'acme/api')] },
+      });
+      renderPanel(secondaryOnly);
+      fireEvent.click(screen.getByRole('radio', { name: '2. Hand Off to Engineer' }));
+
+      const link = screen.getByRole('link', { name: 'Open Pre-Filled GitHub Issue' });
+      expect(link.getAttribute('href')).toMatch(/^https:\/\/github\.com\/acme\/api\/issues\/new\?/);
+    });
   });
 });

@@ -1,8 +1,8 @@
-import type { ReactNode } from 'react';
+import { Suspense, type ReactNode } from 'react';
 import { CompetitiveWedgeMatrix } from '@/components/landing/CompetitiveWedgeMatrix';
+import { HeroActions } from '@/components/landing/HeroActions';
 import { LandingHeader } from '@/components/landing/LandingHeader';
 import { PipelineArchitecturePreview } from '@/components/landing/PipelineArchitecturePreview';
-import { ThreePathOnboarding } from '@/components/landing/ThreePathOnboarding';
 import { Badge } from '@/components/ui';
 
 function Section({
@@ -21,7 +21,7 @@ function Section({
   return (
     <section id={id} aria-labelledby={`${id}-title`} className="scroll-mt-20">
       <div className="mb-5 flex flex-col gap-1.5">
-        <span className="font-mono text-2xs uppercase tracking-wider text-fg-subtle">{eyebrow}</span>
+        <span className="text-meta font-medium text-fg-subtle">{eyebrow}</span>
         <h2 id={`${id}-title`} className="text-lg font-semibold tracking-tight text-fg">
           {title}
         </h2>
@@ -45,9 +45,12 @@ export default function HomePage() {
             Codebase-aware product decisions &amp; executable specs
           </h1>
           <p className="max-w-2xl text-pretty text-[15px] leading-relaxed text-fg-muted">
-            Grounded in raw customer evidence and your actual repository. Paste this week’s complaints — get
-            deterministic priorities, verified file paths, and a spec your coding agent or engineer can execute.
+            Group your repos into a project, paste customer feedback, get prioritized issues and specs your coding agent can
+            execute.
           </p>
+          <Suspense>
+            <HeroActions />
+          </Suspense>
           <ul className="flex flex-wrap gap-x-5 gap-y-1 font-mono text-2xs text-fg-subtle">
             <li>0 git clone</li>
             <li>BYOK · session-only keys</li>
@@ -62,15 +65,6 @@ export default function HomePage() {
           description="Five deterministic stages. Language models extract and propose; arithmetic and verification decide."
         >
           <PipelineArchitecturePreview />
-        </Section>
-
-        <Section
-          id="paths"
-          eyebrow="Get started"
-          title="Choose an entry path"
-          description="Explore the pre-indexed demo instantly, or point SignalSpec at your own repository."
-        >
-          <ThreePathOnboarding />
         </Section>
 
         <Section

@@ -3,13 +3,15 @@
 import { useEffect, useRef } from 'react';
 import type { StrategyLens } from '@/types/signalspec';
 import { STRATEGY_LENS_CONFIG, STRATEGY_LENS_ORDER } from '@/lib/constants';
-import { Kbd, SegmentedControl } from '@/components/ui';
+import { Kbd, SegmentedControl, cn } from '@/components/ui';
 
 export interface StrategyLensSwitcherProps {
   value: StrategyLens;
   onChange: (lens: StrategyLens) => void;
   /** Bind `1` / `2` / `3` to the three lenses (ignored while typing or a dialog is open). */
   enableShortcuts?: boolean;
+  /** Stretch the three segments to the container width. */
+  fullWidth?: boolean;
   className?: string;
 }
 
@@ -18,7 +20,15 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
 }
 
-export function StrategyLensSwitcher({ value, onChange, enableShortcuts = true, className }: StrategyLensSwitcherProps) {
+export function StrategyLensSwitcher({
+  value,
+  onChange,
+  enableShortcuts = true,
+  fullWidth = false,
+  className,
+}: StrategyLensSwitcherProps) {
+  // α and shortcut hints stay mounted (tests read them) but are revealed only on hover / focus.
+  const hint = 'opacity-0 transition-opacity group-hover/lens:opacity-100 group-focus-within/lens:opacity-100';
   const onChangeRef = useRef(onChange);
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -40,7 +50,8 @@ export function StrategyLensSwitcher({ value, onChange, enableShortcuts = true, 
     <SegmentedControl
       aria-label="Strategy lens"
       size="sm"
-      className={className}
+      fullWidth={fullWidth}
+      className={cn('group/lens', className)}
       value={value}
       onChange={onChange}
       options={STRATEGY_LENS_ORDER.map((id, i) => {
@@ -50,10 +61,14 @@ export function StrategyLensSwitcher({ value, onChange, enableShortcuts = true, 
           label: (
             <>
               <span>{config.label}</span>
-              <span className="font-mono text-2xs tabular-nums text-fg-subtle" title={config.description}>
+              <span className={cn('font-mono text-2xs tabular-nums text-fg-subtle', hint)} title={config.description}>
                 α={config.effortExponent.toFixed(1)}
               </span>
-              {enableShortcuts && <Kbd aria-hidden="true">{i + 1}</Kbd>}
+              {enableShortcuts && (
+                <Kbd aria-hidden="true" className={hint}>
+                  {i + 1}
+                </Kbd>
+              )}
             </>
           ),
         };

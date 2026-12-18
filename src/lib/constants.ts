@@ -33,6 +33,23 @@ export const SOLVER_VERSION = "v1" as const;
 /** Canonical workspace ID for the pre-indexed Path A `dubinc/dub` instant demo. */
 export const DEMO_WORKSPACE_ID = "demo-dub" as const;
 
+/** Default internal redirect destination after completing GitHub OAuth sign-in. */
+export const DEFAULT_POST_AUTH_PATH = "/projects" as const;
+
+/** Limits governing multi-repo projects and deterministic repository suggestions. */
+export const PROJECT_LIMITS = {
+  /** Maximum repositories attached to a single project. */
+  MAX_REPOS_PER_PROJECT: 5,
+  /** Maximum character length of a project display name. */
+  MAX_PROJECT_NAME_LENGTH: 100,
+  /** Default number of ranked repository suggestions returned by `GET /api/repos/suggestions`. */
+  DEFAULT_REPO_SUGGESTIONS: 10,
+  /** Maximum number of ranked repository suggestions allowed per request. */
+  MAX_REPO_SUGGESTIONS: 30,
+  /** Maximum pages of `GET /user/repos?per_page=100` fetched when listing accessible repos. */
+  MAX_GITHUB_REPO_PAGES: 10,
+} as const;
+
 // ============================================================================
 // 2. Stage 3 — Deterministic Prioritization & Effort Constants
 // ============================================================================
@@ -388,5 +405,12 @@ export const FIRESTORE_COLLECTIONS = {
   RUNS: "runs",
   SOLUTION_SETS: "solutionSets",
   COMPILED_SPECS: "compiledSpecs",
+  INBOX: "inbox",
   RATE_LIMITS: "rateLimits",
+} as const;
+
+/** Safety caps for workspace inbox items ingested from sandbox sources or webhooks. */
+export const INBOX_LIMITS = {
+  MAX_ITEMS_PER_WORKSPACE: 100,
+  MAX_ITEM_TEXT_BYTES: 8_192,
 } as const;

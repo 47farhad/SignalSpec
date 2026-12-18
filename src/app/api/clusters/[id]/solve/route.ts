@@ -12,9 +12,12 @@ import {
 } from "@/lib/db/firestore";
 import {
   applyPathRepairs,
+  applyPathRepairsAcrossRepos,
   computeVerifiedEffort,
   findClosestManifestPaths,
+  parseRepoPath,
   verifyImpactedPaths,
+  verifyImpactedPathsAcrossRepos,
 } from "@/lib/engine";
 import {
   buildStage4PathRepairPrompt,
@@ -56,8 +59,10 @@ import type {
   GitHubSessionPayload,
   HydratedWorkspacePayload,
   ImpactedFile,
+  ProjectRepoRef,
   RepoFileContent,
   RepoGraph,
+  RepoSource,
   SolutionOption,
   SolutionSetDoc,
   SolveClusterRequest,
@@ -180,6 +185,161 @@ function selectStage4TargetFiles(
   return selected.slice(0, STAGE_4_LIMITS.MAX_MAPPED_FILES);
 }
 
+function collectIndexedRepoGraphs(hydrated: HydratedWorkspacePayload): RepoGraph[] {
+  const graphs: RepoGraph[] = [];
+  const seen = new Set<string>();
+
+  for (const ref of hydrated.workspace.repos) {
+    const graph = hydrated.repoGraphsByRepo[ref.repoFullName];
+    if (graph && !seen.has(ref.repoFullName.toLowerCase())) {
+      graphs.push(graph);
+      seen.add(ref.repoFullName.toLowerCase());
+    }
+  }
+  for (const [repoName, graph] of Object.entries(hydrated.repoGraphsByRepo)) {
+    if (!seen.has(repoName.toLowerCase())) {
+      graphs.push(graph);
+      seen.add(repoName.toLowerCase());
+    }
+  }
+  if (graphs.length === 0 && hydrated.repoGraph) {
+    graphs.push(hydrated.repoGraph);
+  }
+  return graphs;
+}
+
+/**
+ * Selects up to `STAGE_4_LIMITS.MAX_MAPPED_FILES` candidate files distributed
+ * fairly across the indexed repositories referenced by `mappedModules`.
+ * Returns any unindexed attached repo explicitly referenced by `mappedModules`.
+ */
+function selectStage4TargetFilesAcrossRepos(params: {
+  mappedModules: string[];
+  indexedRepoGraphs: RepoGraph[];
+  attachedRepos: ProjectRepoRef[];
+  primaryRepoFullName: string;
+}): {
+  targetsByRepo: Array<{ repoFullName: string; paths: string[] }>;
+  unindexedReferencedRepos: string[];
+} {
+  const { mappedModules, indexedRepoGraphs, attachedRepos, primaryRepoFullName } =
+    params;
+  const graphByLower = new Map<string, RepoGraph>();
+  for (const g of indexedRepoGraphs) {
+    graphByLower.set(g.repoFullName.toLowerCase(), g);
+  }
+  const attachedByLower = new Map<string, ProjectRepoRef>();
+  for (const r of attachedRepos) {
+    attachedByLower.set(r.repoFullName.toLowerCase(), r);
+  }
+
+  const modulesByRepo = new Map<string, string[]>();
+  const repoOrder: string[] = [];
+  const unindexedSet = new Set<string>();
+  const addModule = (repoName: string, relPath: string) => {
+    const key = repoName.toLowerCase();
+    let list = modulesByRepo.get(key);
+    if (!list) {
+      list = [];
+      modulesByRepo.set(key, list);
+      repoOrder.push(repoName);
+    }
+    list.push(relPath);
+  };
+
+  for (const raw of mappedModules) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const parsed = parseRepoPath(trimmed);
+
+    if (parsed.qualified && parsed.repoFullName) {
+      const lower = parsed.repoFullName.toLowerCase();
+      const graph = graphByLower.get(lower);
+      if (graph) {
+        addModule(graph.repoFullName, parsed.path);
+      } else {
+        // Repos no longer attached to the project (removed) are skipped, not blocking.
+        const attached = attachedByLower.get(lower);
+        if (attached) unindexedSet.add(attached.repoFullName);
+      }
+      continue;
+    }
+
+    // Unqualified path: resolve uniquely across indexed repos, else default to primary
+    const norm = normalizeRepoPath(trimmed).toLowerCase();
+    const matchingRepos = indexedRepoGraphs.filter(
+      (g) =>
+        g.canonicalManifest.some((p) => normalizeRepoPath(p).toLowerCase() === norm) ||
+        g.moduleMap.some((m) => m.id.toLowerCase() === norm),
+    );
+    if (matchingRepos.length === 1) {
+      addModule(matchingRepos[0].repoFullName, parsed.path);
+    } else if (primaryRepoFullName) {
+      const primaryGraph = graphByLower.get(primaryRepoFullName.toLowerCase());
+      if (primaryGraph) {
+        addModule(primaryGraph.repoFullName, parsed.path);
+      } else {
+        const attached = attachedByLower.get(primaryRepoFullName.toLowerCase());
+        unindexedSet.add(attached?.repoFullName ?? primaryRepoFullName);
+      }
+    }
+  }
+
+  if (unindexedSet.size > 0) {
+    return {
+      targetsByRepo: [],
+      unindexedReferencedRepos: Array.from(unindexedSet),
+    };
+  }
+
+  if (repoOrder.length === 0 && indexedRepoGraphs.length > 0) {
+    repoOrder.push(indexedRepoGraphs[0].repoFullName);
+    modulesByRepo.set(indexedRepoGraphs[0].repoFullName.toLowerCase(), []);
+  }
+
+  // Select candidate lists per repo, then interleave fairly up to MAX_MAPPED_FILES
+  const candidatesPerRepo = repoOrder.map((repoFullName) => {
+    const graph = graphByLower.get(repoFullName.toLowerCase())!;
+    const mods = modulesByRepo.get(repoFullName.toLowerCase()) ?? [];
+    return {
+      repoFullName,
+      candidates: selectStage4TargetFiles(mods, graph),
+    };
+  });
+
+  const pickedByRepo = new Map<string, string[]>();
+  let totalPicked = 0;
+  let round = 0;
+  while (totalPicked < STAGE_4_LIMITS.MAX_MAPPED_FILES) {
+    let addedInRound = false;
+    for (const entry of candidatesPerRepo) {
+      if (totalPicked >= STAGE_4_LIMITS.MAX_MAPPED_FILES) break;
+      const cand = entry.candidates[round];
+      if (!cand) continue;
+      let list = pickedByRepo.get(entry.repoFullName);
+      if (!list) {
+        list = [];
+        pickedByRepo.set(entry.repoFullName, list);
+      }
+      list.push(cand);
+      totalPicked++;
+      addedInRound = true;
+    }
+    if (!addedInRound) break;
+    round++;
+  }
+
+  return {
+    targetsByRepo: repoOrder
+      .map((repoFullName) => ({
+        repoFullName,
+        paths: pickedByRepo.get(repoFullName) ?? [],
+      }))
+      .filter((entry) => entry.paths.length > 0),
+    unindexedReferencedRepos: [],
+  };
+}
+
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> },
@@ -273,7 +433,18 @@ export async function POST(
     );
   }
 
-  if (!hydrated.workspace.repoSnapshotPath || !hydrated.repoGraph) {
+  const indexedRepoGraphs = collectIndexedRepoGraphs(hydrated);
+  const allIndexedSnapshotPaths = hydrated.workspace.repos
+    .map((r) => r.repoSnapshotPath)
+    .filter((p): p is string => Boolean(p));
+  if (
+    hydrated.workspace.repoSnapshotPath &&
+    !allIndexedSnapshotPaths.includes(hydrated.workspace.repoSnapshotPath)
+  ) {
+    allIndexedSnapshotPaths.push(hydrated.workspace.repoSnapshotPath);
+  }
+
+  if (indexedRepoGraphs.length === 0 || allIndexedSnapshotPaths.length === 0) {
     return NextResponse.json(
       {
         error: "Workspace is missing an indexed RepoSnapshot.",
@@ -283,12 +454,18 @@ export async function POST(
     );
   }
 
-  const repoSnapshotPath = hydrated.workspace.repoSnapshotPath;
-  const repoGraph = hydrated.repoGraph;
+  const primaryRepoFullName =
+    hydrated.workspace.repoFullName || indexedRepoGraphs[0].repoFullName;
+  const repoGraph = hydrated.repoGraph ?? indexedRepoGraphs[0];
+  const repoSnapshotPath =
+    hydrated.workspace.repoSnapshotPath || allIndexedSnapshotPaths[0];
+  const isMultiRepo =
+    hydrated.workspace.repos.length > 1 || indexedRepoGraphs.length > 1;
 
   // 2. Deterministic cluster fingerprint + cache check
   const clusterFingerprint = computeClusterFingerprint({
     repoSnapshotPath,
+    ...(isMultiRepo ? { repoSnapshotPaths: allIndexedSnapshotPaths } : {}),
     signalIds: cluster.signalIds,
     mappedModules: cluster.mappedModules,
     solverVersion: SOLVER_VERSION,
@@ -383,33 +560,104 @@ export async function POST(
     );
   }
 
-  // 4. Construct RepoProvider & fetch targeted 4–8 raw files into request memory ONLY
-  let provider: RepoProvider;
+  // 4. Select candidate files per repo & fetch targeted 4–8 raw files into request memory ONLY
+  let targetsByRepo: Array<{ repoFullName: string; paths: string[] }>;
+  if (isMultiRepo) {
+    const selection = selectStage4TargetFilesAcrossRepos({
+      mappedModules: cluster.mappedModules,
+      indexedRepoGraphs,
+      attachedRepos: hydrated.workspace.repos,
+      primaryRepoFullName,
+    });
+    if (selection.unindexedReferencedRepos.length > 0) {
+      return NextResponse.json(
+        {
+          error: `Index ${selection.unindexedReferencedRepos.join(", ")} first before solving this issue.`,
+          code: "REPO_NOT_INDEXED",
+        },
+        { status: 400 },
+      );
+    }
+    targetsByRepo = selection.targetsByRepo;
+  } else {
+    // Clusters from a former multi-repo run keep qualified paths: strip the remaining repo's prefix, drop other repos.
+    const singleModules = cluster.mappedModules.flatMap((m) => {
+      const parsed = parseRepoPath(m);
+      if (!parsed.qualified) return [m];
+      return parsed.repoFullName?.toLowerCase() ===
+        repoGraph.repoFullName.toLowerCase()
+        ? [parsed.path]
+        : [];
+    });
+    const singlePaths = selectStage4TargetFiles(singleModules, repoGraph);
+    targetsByRepo = [
+      { repoFullName: hydrated.workspace.repoFullName, paths: singlePaths },
+    ];
+  }
+
+  const repoRefByLower = new Map<string, ProjectRepoRef>();
+  for (const ref of hydrated.workspace.repos) {
+    repoRefByLower.set(ref.repoFullName.toLowerCase(), ref);
+  }
+
+  // Validate sources & auth upfront, then instantiate & fetch sequentially per repo
+  // (one batched GraphQL call per repo) so a 401 OAuth refresh on repo 1 is picked up
+  // by repo 2 and its Set-Cookie header is attached before the SSE stream starts.
+  const targetsWithSource: Array<{
+    repoFullName: string;
+    source: RepoSource;
+    paths: string[];
+  }> = targetsByRepo.map((target) => {
+    const ref = repoRefByLower.get(target.repoFullName.toLowerCase());
+    return {
+      repoFullName: target.repoFullName,
+      source: ref?.repoSource ?? hydrated.workspace.repoSource,
+      paths: target.paths,
+    };
+  });
+
+  if (targetsWithSource.some((t) => t.source === "oauth") && !ghSession) {
+    return NextResponse.json(
+      {
+        error:
+          "GitHub authentication is required to read private repository files for Stage 4.",
+        code: "GITHUB_AUTH_REQUIRED",
+      },
+      { status: 401 },
+    );
+  }
+
+  let currentSession: GitHubSessionPayload | null = ghSession;
   let refreshedSession: GitHubSessionPayload | null = null;
+  const rawFiles: RepoFileContent[] = [];
+  const rawFilesByRepo: Array<{ repoFullName: string; file: RepoFileContent }> = [];
 
   try {
-    if (hydrated.workspace.repoSource === "public") {
-      provider = createPublicGitHubProvider(hydrated.workspace.repoFullName);
-    } else if (hydrated.workspace.repoSource === "oauth") {
-      if (!ghSession) {
-        return NextResponse.json(
-          {
-            error:
-              "GitHub authentication is required to read private repository files for Stage 4.",
-            code: "GITHUB_AUTH_REQUIRED",
+    for (const item of targetsWithSource) {
+      let provider: RepoProvider;
+      if (item.source === "public") {
+        provider = createPublicGitHubProvider(item.repoFullName);
+      } else if (item.source === "oauth") {
+        provider = createOAuthGitHubProvider(
+          item.repoFullName,
+          currentSession!,
+          (updated) => {
+            currentSession = updated;
+            refreshedSession = updated;
           },
-          { status: 401 },
         );
+      } else {
+        provider = createLocalRepoProvider();
       }
-      provider = createOAuthGitHubProvider(
-        hydrated.workspace.repoFullName,
-        ghSession,
-        (updated) => {
-          refreshedSession = updated;
-        },
-      );
-    } else {
-      provider = createLocalRepoProvider();
+
+      if (item.paths.length === 0) continue;
+      const fetched = await provider.getFilesBatch(item.paths, {
+        maxBytes: STAGE_4_LIMITS.MAX_RAW_FILE_BYTES,
+      });
+      for (const file of fetched) {
+        rawFiles.push(file);
+        rawFilesByRepo.push({ repoFullName: item.repoFullName, file });
+      }
     }
   } catch (err) {
     if (err instanceof InvalidPublicGitHubUrlError) {
@@ -418,36 +666,6 @@ export async function POST(
         { status: 400 },
       );
     }
-    if (err instanceof LocalRepoProviderError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: err.status },
-      );
-    }
-    return NextResponse.json(
-      {
-        error: redactSecrets(
-          err instanceof Error ? err.message : "Failed to initialize repository provider.",
-        ),
-        code: "REPO_PROVIDER_ERROR",
-      },
-      { status: 400 },
-    );
-  }
-
-  const targetPaths = selectStage4TargetFiles(cluster.mappedModules, repoGraph);
-
-  // Fetch raw source code in ONE batched call before starting stream so OAuth 401
-  // refresh cookies (or re-auth errors) are handled with exact HTTP headers.
-  let rawFiles: RepoFileContent[];
-  try {
-    rawFiles =
-      targetPaths.length > 0
-        ? await provider.getFilesBatch(targetPaths, {
-            maxBytes: STAGE_4_LIMITS.MAX_RAW_FILE_BYTES,
-          })
-        : [];
-  } catch (err) {
     if (err instanceof GitHubReauthRequiredError) {
       const res = NextResponse.json(
         { error: err.message, code: err.code },
@@ -503,7 +721,10 @@ export async function POST(
         cluster,
         clusterSignals,
         repoGraph,
+        repoGraphs: isMultiRepo ? indexedRepoGraphs : undefined,
+        qualifyPaths: isMultiRepo,
         rawFiles,
+        rawFilesByRepo: isMultiRepo ? rawFilesByRepo : undefined,
       });
 
       emit({
@@ -528,21 +749,39 @@ export async function POST(
 
       if (signal.aborted) return;
 
-      // Deterministic File-Path Verification Gate against Stage 0 canonicalManifest
+      // Deterministic File-Path Verification Gate against Stage 0 canonicalManifest(s)
+      const manifestsByRepo: Record<string, string[]> = {};
+      for (const g of indexedRepoGraphs) {
+        manifestsByRepo[g.repoFullName] = g.canonicalManifest;
+      }
+      const multiRepoVerifyOptions = {
+        manifestsByRepo,
+        primaryRepoFullName,
+        isMultiRepo,
+      };
       const canonicalManifest = repoGraph.canonicalManifest;
       const optionVerifications = draft.options.map((opt) =>
-        verifyImpactedPaths(opt.impactedFiles, canonicalManifest),
+        isMultiRepo
+          ? verifyImpactedPathsAcrossRepos(
+              opt.impactedFiles,
+              multiRepoVerifyOptions,
+            )
+          : verifyImpactedPaths(opt.impactedFiles, canonicalManifest),
       );
 
-      // Deduplicate invalid paths needing repair across all options
+      // Deduplicate invalid paths needing repair across all options (skip 0-candidate unknown repos)
       const invalidByOriginal = new Map<
         string,
         { originalPath: string; candidates: string[] }
       >();
       for (const res of optionVerifications) {
         for (const item of res.invalidPathsNeedingRepair) {
+          if (item.candidates.length === 0) continue;
           if (!invalidByOriginal.has(item.originalPath)) {
-            invalidByOriginal.set(item.originalPath, item);
+            invalidByOriginal.set(item.originalPath, {
+              originalPath: item.originalPath,
+              candidates: item.candidates,
+            });
           }
         }
       }
@@ -582,7 +821,13 @@ export async function POST(
         }
 
         verifiedFilesByOption = verifiedFilesByOption.map((files) =>
-          applyPathRepairs(files, canonicalManifest, repairMap),
+          isMultiRepo
+            ? applyPathRepairsAcrossRepos(
+                files,
+                multiRepoVerifyOptions,
+                repairMap,
+              )
+            : applyPathRepairs(files, canonicalManifest, repairMap),
         );
       }
 

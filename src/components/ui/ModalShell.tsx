@@ -103,8 +103,8 @@ export function ModalShell({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 pt-[12vh]">
-      <div aria-hidden="true" className="fixed inset-0 animate-fade-in bg-black/70" onClick={onClose} />
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 pt-[10vh]">
+      <div aria-hidden="true" className="fixed inset-0 animate-fade-in bg-scrim/30" onClick={onClose} />
       <div
         ref={panelRef}
         role="dialog"
@@ -113,18 +113,18 @@ export function ModalShell({
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         className={cn(
-          'relative w-full animate-modal-in rounded-xl border border-line-strong bg-surface shadow-overlay focus:outline-none',
+          'relative w-full animate-modal-in rounded-paper bg-surface shadow-overlay focus:outline-none',
           SIZES[size],
           className,
         )}
       >
-        <header className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
+        <header className="flex items-start justify-between gap-4 px-6 pb-3 pt-5">
           <div className="min-w-0">
-            <h2 id={titleId} className="text-sm font-semibold text-fg">
+            <h2 id={titleId} className="text-lead font-semibold text-fg">
               {title}
             </h2>
             {description && (
-              <p id={descriptionId} className="mt-1 text-xs leading-relaxed text-fg-muted">
+              <p id={descriptionId} className="mt-1 max-w-prose text-meta text-fg-subtle">
                 {description}
               </p>
             )}
@@ -133,14 +133,16 @@ export function ModalShell({
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="focus-ring -m-1 rounded-md p-1 text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
+            className="focus-ring -mr-2 -mt-1 inline-flex size-8 shrink-0 items-center justify-center rounded-md text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
           >
             <X className="size-4" aria-hidden="true" />
           </button>
         </header>
-        <div className="px-5 py-4">{children}</div>
+        <div className="px-6 py-4">{children}</div>
         {footer && (
-          <footer className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">{footer}</footer>
+          <footer className="flex items-center justify-end gap-2 rounded-b-paper border-t border-line bg-surface-raised px-6 py-3">
+            {footer}
+          </footer>
         )}
       </div>
     </div>
