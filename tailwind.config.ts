@@ -31,8 +31,6 @@ const config: Config = {
       fontFamily: {
         sans: ['var(--font-sans)', 'ui-sans-serif', 'system-ui', 'sans-serif'],
         display: ['var(--font-display)', 'ui-serif', 'Georgia', 'serif'],
-        // Landing page only (fonts loaded in app/page.tsx): editorial headlines.
-        headline: ['var(--font-headline)', 'ui-serif', 'Georgia', 'serif'],
         mono: ['var(--font-mono)', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
       },
       fontSize: {

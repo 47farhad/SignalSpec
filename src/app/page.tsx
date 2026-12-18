@@ -1,5 +1,4 @@
 import { Suspense, type CSSProperties, type ReactNode } from 'react';
-import { Geist, Instrument_Serif } from 'next/font/google';
 import Link from 'next/link';
 import { ArrowRight, Check, EyeOff, KeyRound, Lock } from 'lucide-react';
 import { HeroActions } from '@/components/landing/HeroActions';
@@ -9,12 +8,8 @@ import { LensDemo } from '@/components/landing/LensDemo';
 import { CountUp, InView } from '@/components/landing/Motion';
 import { buttonClasses, cn } from '@/components/ui';
 
-// Landing-only type: Geist for UI and body, Instrument Serif for headlines. The app keeps Inter + Newsreader.
-const sans = Geist({ subsets: ['latin'], variable: '--font-sans', display: 'swap' });
-const headline = Instrument_Serif({ subsets: ['latin'], weight: '400', variable: '--font-headline', display: 'swap' });
-
 const DEMO_HREF = '/projects/demo-dub?entry=demo';
-const h2 = 'text-balance font-headline text-[42px] leading-[1] tracking-[-0.015em] text-fg sm:text-[60px]';
+const h2 = 'text-balance font-display text-[34px] font-medium leading-[1.06] tracking-[-0.02em] text-fg sm:text-[46px]';
 
 /** Scroll reveal inside an `<InView>`: rises and sharpens once the section is on screen. */
 const reveal =
@@ -66,7 +61,7 @@ function Benefit({ title, body, children, flip }: { title: string; body: string;
   return (
     <InView className="grid items-center gap-8 lg:grid-cols-2 lg:gap-16">
       <div className={cn('max-w-md', reveal, flip && 'lg:order-2')}>
-        <h3 className="text-balance font-headline text-[34px] leading-[1.05] tracking-[-0.01em] text-fg sm:text-[44px]">{title}</h3>
+        <h3 className="text-balance font-display text-[26px] font-medium leading-tight tracking-[-0.015em] text-fg sm:text-[30px]">{title}</h3>
         <p className="mt-4 text-[16px] leading-7 text-fg-muted">{body}</p>
       </div>
       <div style={wait(150)} className={cn('rounded-[20px] bg-surface-sunken p-4 sm:p-8', reveal, flip && 'lg:order-1')}>
@@ -156,13 +151,13 @@ function OptionsVignette() {
 
 export default function HomePage() {
   return (
-    <div className={cn(sans.variable, headline.variable, 'landing font-sans')}>
+    <div className="landing">
       <LandingHeader />
       <main>
         <section aria-labelledby="hero-title" className="mx-auto max-w-6xl px-5 pt-16 sm:pt-24">
           <h1
             id="hero-title"
-            className="max-w-5xl text-balance font-headline text-[54px] leading-[0.95] tracking-[-0.02em] text-fg sm:text-[84px] lg:text-[104px]"
+            className="max-w-4xl text-balance font-display text-[44px] font-medium leading-[1.02] tracking-[-0.025em] text-fg sm:text-[64px] lg:text-[76px]"
           >
             <Words text="Build what your customers keep asking for." />
           </h1>
@@ -265,7 +260,7 @@ export default function HomePage() {
             />
             <h2
               id="cta-title"
-              className="max-w-3xl text-balance font-headline text-[44px] leading-[1] tracking-[-0.015em] text-white sm:text-[72px]"
+              className="max-w-2xl text-balance font-display text-[34px] font-medium leading-[1.06] tracking-[-0.02em] text-white sm:text-[52px]"
             >
               <Words inView text="Stop guessing what to build next." />
             </h2>
