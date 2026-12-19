@@ -53,7 +53,7 @@ export function HomeDashboardSkeleton() {
     <main
       role="status"
       aria-label="Loading projects…"
-      className="flex-1 overflow-y-auto px-5 pb-24 pt-14 lg:px-10"
+      className="relative flex-1 overflow-y-auto px-5 pb-24 pt-14 lg:px-10"
     >
       <span className="sr-only">Loading projects…</span>
       <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-9">
@@ -281,7 +281,7 @@ export function HomeDashboard() {
     changeTotals.movedCount > 0;
 
   return (
-    <main className="flex-1 overflow-y-auto px-5 pb-24 lg:px-10">
+    <main className="relative flex-1 overflow-y-auto px-5 pb-24 lg:px-10">
       <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-9">
         {/* Hero */}
         <header className="flex flex-col gap-4 pb-2 pt-14 sm:flex-row sm:items-start sm:justify-between">

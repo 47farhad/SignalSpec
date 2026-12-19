@@ -224,10 +224,10 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
 
   return (
     <ProjectsContext.Provider value={value}>
-      <div className="flex h-screen bg-canvas">
+      <div className="relative flex h-screen overflow-hidden bg-canvas">
         <aside
           className={cn(
-            'hidden shrink-0 border-r border-line bg-canvas transition-[width] duration-150 ease-snappy lg:block',
+            'relative hidden shrink-0 border-r border-line bg-canvas transition-[width] duration-150 ease-snappy lg:block',
             collapsed ? 'w-14 overflow-hidden' : 'w-[248px] overflow-y-auto',
           )}
         >

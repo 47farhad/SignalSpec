@@ -13,7 +13,7 @@ import { ApiError, projectsApi } from './projectsApi';
 /** Centered paper card for gates and dead ends (sign-in, not found, session expired). */
 export function ProjectNotice({ title, children, actions }: { title: string; children?: ReactNode; actions?: ReactNode }) {
   return (
-    <main className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 py-10">
+    <main className="relative flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 py-10">
       <Card className="w-full max-w-[560px] p-8">
         <h1 className="font-display text-display-sm font-medium text-fg">{title}</h1>
         {children && <div className="mt-2 text-body text-fg-muted">{children}</div>}
