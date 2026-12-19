@@ -673,6 +673,20 @@ export type Stage2IncrementalAssignOutput = z.infer<
   typeof Stage2IncrementalAssignOutputSchema
 >;
 
+/** Repo-less projects have no files to cite, so their issues may map to none. */
+const Stage2ClusterSchemaRepoless = Stage2ClusterSchema.extend({
+  mappedModules: z.array(z.string().min(1)),
+});
+
+export const Stage2ClustersOutputSchemaRepoless = z.object({
+  clusters: z.array(Stage2ClusterSchemaRepoless),
+});
+
+export const Stage2IncrementalAssignOutputSchemaRepoless =
+  Stage2IncrementalAssignOutputSchema.extend({
+    newIssues: z.array(Stage2ClusterSchemaRepoless),
+  });
+
 export interface ExistingIssueSummaryInput {
   id: string;
   title: string;

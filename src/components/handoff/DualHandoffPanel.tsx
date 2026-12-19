@@ -12,6 +12,7 @@ import type {
 } from '@/types/signalspec';
 import { buildGitHubIssueUrl } from '@/lib/engine';
 import { Badge, Button, MonoText, SegmentedControl, buttonClasses, cn } from '@/components/ui';
+import { openUpgrade } from '@/components/billing/openUpgrade';
 import { RepoChip, groupFilesByRepo, repoKey } from '@/components/projects/RepoChip';
 
 export interface DualHandoffPanelProps {
@@ -20,17 +21,26 @@ export interface DualHandoffPanelProps {
   repoSource: RepoSource;
   cluster: OpportunityCluster;
   compiledSpec: CompiledSpecOutput;
+  /** Not on Pro: one-click GitHub issue and Claude Code command open the upgrade modal. Copy and download stay free. */
+  locked?: boolean;
   className?: string;
 }
 
 type Mode = 'agent' | 'engineer';
 type BridgeState = { enabled: boolean; token?: string } | null;
 
-const CONNECTORS = [
-  { name: 'Cursor Cloud Agents', description: 'Dispatch verified spec directly to a background Cursor agent branch' },
-  { name: 'GitHub Issue @claude / @copilot Trigger', description: 'Create issue & auto-mention repo coding bot' },
-  { name: 'Linear Agent Assignment', description: 'Sync spec & acceptance criteria to Linear issue' },
-] as const;
+const openHandoffUpgrade = () => openUpgrade({ variant: 'feature', feature: 'handoff', resume: window.location.pathname });
+
+/** Secondary button for a Pro-only action. */
+function LockedButton({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+  return (
+    <Button size="sm" variant="secondary" onClick={openHandoffUpgrade}>
+      {icon}
+      {children}
+      <Badge tone="info">Pro</Badge>
+    </Button>
+  );
+}
 
 function downloadMarkdown(filename: string, content: string) {
   if (typeof URL.createObjectURL !== 'function') return;
@@ -86,27 +96,38 @@ function CliWell({
   copied,
   onCopy,
   repo,
+  locked = false,
 }: {
   command: string;
   copyId: string;
   copied: string | null;
   onCopy: () => void;
   repo?: string;
+  locked?: boolean;
 }) {
   const done = copied === copyId;
   const label = repo ? `Copy CLI Command for ${repo}` : 'Copy CLI Command';
   return (
-    <div className="flex items-start gap-3 rounded-xl bg-fg p-4">
-      <span className="select-none font-mono text-[13px] text-white/40" aria-hidden="true">
-        $
-      </span>
-      <code data-testid="cli-command" data-repo={repo} className="min-w-0 flex-1 break-all font-mono text-[13px] text-white/90">
-        {command}
-      </code>
-      <Button size="sm" variant="ghost" onClick={onCopy} aria-label={done ? 'Copied' : label} className="-my-1 text-white/70 hover:bg-white/10 hover:text-white">
-        {done ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
-        {done ? 'Copied' : 'Copy'}
-      </Button>
+    <div>
+      <div className="flex items-start gap-3 rounded-xl bg-fg p-4">
+        <span className="select-none font-mono text-[13px] text-white/40" aria-hidden="true">
+          $
+        </span>
+        <code data-testid="cli-command" data-repo={repo} className="min-w-0 flex-1 break-all font-mono text-[13px] text-white/90">
+          {command}
+        </code>
+        {!locked && (
+          <Button size="sm" variant="ghost" onClick={onCopy} aria-label={done ? 'Copied' : label} className="-my-1 text-white/70 hover:bg-white/10 hover:text-white">
+            {done ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
+            {done ? 'Copied' : 'Copy'}
+          </Button>
+        )}
+      </div>
+      {locked && (
+        <div className="mt-2">
+          <LockedButton icon={<Copy className="size-3.5" aria-hidden="true" />}>Copy Claude Code command</LockedButton>
+        </div>
+      )}
     </div>
   );
 }
@@ -127,6 +148,7 @@ export function DualHandoffPanel({
   repoSource,
   cluster,
   compiledSpec,
+  locked = false,
   className,
 }: DualHandoffPanelProps) {
   const [mode, setMode] = useState<Mode>('agent');
@@ -252,14 +274,14 @@ export function DualHandoffPanel({
                             {repo} · {files.length} {files.length === 1 ? 'file' : 'files'}
                           </span>
                         </p>
-                        <CliWell repo={repo} copyId={`cli:${repo}`} copied={copied} command={command} onCopy={() => copy(`cli:${repo}`, command)} />
+                        <CliWell repo={repo} locked={locked} copyId={`cli:${repo}`} copied={copied} command={command} onCopy={() => copy(`cli:${repo}`, command)} />
                       </div>
                     );
                   })}
                   <p className="text-meta text-fg-subtle">Save the spec in each repository, then run its command from that repo’s root.</p>
                 </>
               ) : (
-                <CliWell copyId="cli" copied={copied} command={compiledSpec.cliCommand} onCopy={() => copy('cli', compiledSpec.cliCommand)} />
+                <CliWell locked={locked} copyId="cli" copied={copied} command={compiledSpec.cliCommand} onCopy={() => copy('cli', compiledSpec.cliCommand)} />
               )}
 
               <div className="flex flex-wrap items-center gap-2">
@@ -332,25 +354,13 @@ export function DualHandoffPanel({
                 </p>
               )}
             </Section>
-
-            <Section title="More destinations">
-              <ul className="divide-y divide-line">
-                {CONNECTORS.map((connector) => (
-                  <li key={connector.name} className="flex items-center gap-3 py-2.5">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[13px] text-fg-muted">{connector.name}</p>
-                      <p className="text-meta text-fg-subtle">{connector.description}</p>
-                    </div>
-                    <Badge tone="neutral">Coming Soon</Badge>
-                  </li>
-                ))}
-              </ul>
-            </Section>
           </>
         ) : (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
-              {repoGroups.length > 1 ? (
+              {locked ? (
+                <LockedButton icon={<ExternalLink className="size-3.5" aria-hidden="true" />}>Open Pre-Filled GitHub Issue</LockedButton>
+              ) : repoGroups.length > 1 ? (
                 repoGroups.map(([repo]) => (
                   <a
                     key={repo}

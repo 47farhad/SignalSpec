@@ -18,7 +18,7 @@ SignalSpec is the *feasibility & decision layer* between raw customer evidence a
 ```
 Stage 0  Index repo (zero git clone, 3-tier token-budgeted map)      POST /api/repos/index   (SSE)
 Stage 1  Store feedback once (90-day retention)                      POST /api/projects/[id]/feedback
-         Incremental 15-min background processing (saved key/Vertex) POST /api/internal/ingest-tick
+         Incremental 15-min background processing (saved key / Pro)   POST /api/internal/ingest-tick
          Interactive run / full issue rebuild                        POST /api/signals/run | /api/projects/[id]/rebuild (SSE)
 Stage 2  Incrementally assign / cluster issues & contradictions
 Stage 3  Deterministic prioritization (Strategy Lenses, E0 effort)   pure client+server math
@@ -33,16 +33,21 @@ Key invariants: LLMs never compute scores or quote offsets (deterministic code d
 ## Entry paths & routes
 
 - **Sign in with GitHub → multi-repo projects (`/projects`)**: authenticate with the GitHub App (`/api/auth/github/login`), create a project grouping up to 5 repositories (`oauth` or public URLs), index each repo, ingest customer feedback at the project level, triage prioritized issues across repos, and solve into per-repo specs and GitHub issues.
-- **Demo project (`/projects/demo-dub?entry=demo`)**: pre-indexed `dubinc/dub` workspace with zero sign-in or API keys required (legacy `/workspace/[id]` links redirect to `/projects/[id]`).
+- **Paste feedback (`/`, no sign-in, no key)**: the landing TryBox creates an anonymous project (24 h, claimed on GitHub sign-in), ranks issues with hosted AI and writes one free spec. See [`docs/ONBOARDING_AND_MONETIZATION.md`](docs/ONBOARDING_AND_MONETIZATION.md).
+- **Demo project (`/projects/demo-dub?entry=demo`)**: pre-indexed `dubinc/dub` workspace with zero sign-in or API keys required, with a 3-step guided tour (legacy `/workspace/[id]` links redirect to `/projects/[id]`).
 
 | Route | Purpose |
 | :-- | :-- |
-| `/` | Landing page with GitHub sign-in and demo entry |
+| `/` | Landing page: TryBox (paste feedback), demo entry, pricing |
 | `/projects` | Redirects to most recent project, or creates first project |
 | `/projects/[projectId]` | Project overview, setup checklist, prioritized issues rail |
 | `/projects/[projectId]/issues/[issueId]` | 4-chapter issue detail (Issue → Approach → Decisions → Ship) |
+| `/settings` | Plan, spec credits, Stripe portal link, own-key settings |
+| `/billing/checkout`, `/billing/return` | Stripe Checkout redirect and payment confirmation |
 
-BYOK = bring your own Anthropic / Gemini / OpenAI key, kept in browser `sessionStorage` per request by default; signed-in users can opt in to save an encrypted key (AES-256-GCM at rest) or unlock test-mode Vertex AI for 15-minute background ingestion. Consumer `claude.ai` OAuth tokens are never accepted.
+**Pricing:** Free (3 specs/month, 1 project, public repos), Pro ($29/mo: 100 specs, private repos, unlimited projects, background ingestion, one-click handoff) and $10 packs of 50 extra specs, all on hosted AI (server Vertex via ADC). **BYOK is always free and never metered.** Payments use Stripe Checkout in test mode only (no SDK, no webhook).
+
+BYOK = bring your own Anthropic / Gemini / OpenAI key, kept in browser `sessionStorage` per request by default; signed-in users can opt in to save an encrypted key (AES-256-GCM at rest) for 15-minute background ingestion. Consumer `claude.ai` OAuth tokens are never accepted.
 
 ## Tech stack
 
@@ -87,4 +92,4 @@ Terraform (`infra/terraform/`) and GitHub Actions CI/CD (`.github/workflows/`) d
 
 ## Non-goals
 
-No billing, Stripe, paywalls or usage metering (the `repoSource: public | oauth | local` boundary is preserved for future gating). No cloud sandboxes for agents — SignalSpec is a control plane, not an executor.
+No live payments: Stripe runs in test mode only. No cloud sandboxes for agents — SignalSpec is a control plane, not an executor.

@@ -366,9 +366,6 @@ export const SESSION_COOKIES = {
   GITHUB_SESSION_COOKIE: "signalspec_gh_session",
   ANON_SESSION_COOKIE: "signalspec_anon_session",
   GITHUB_OAUTH_STATE_COOKIE: "signalspec_gh_oauth_state",
-  VERTEX_ENTITLEMENT_COOKIE: "signalspec_vertex_entitlement",
-  /** 30-day lifetime of the mock Vertex AI entitlement. */
-  VERTEX_ENTITLEMENT_TTL_MS: 30 * 24 * 60 * 60 * 1000,
   /** 24-hour lazy expiry for unauthenticated Path B workspaces. */
   ANON_WORKSPACE_TTL_MS: 24 * 60 * 60 * 1000,
 } as const;
@@ -417,6 +414,7 @@ export const FIRESTORE_COLLECTIONS = {
   INGEST_CHANGELOG: "ingestChangelog",
   PROJECT_VISITS: "projectVisits",
   RATE_LIMITS: "rateLimits",
+  ANON_USAGE: "anonUsage",
 } as const;
 
 /** Safety caps for workspace inbox items ingested from sandbox sources or webhooks. */
@@ -432,8 +430,9 @@ export const INBOX_LIMITS = {
 /** Account-scoped subcollections under `users/{githubUserId}` and workspace ingest state. */
 export const ACCOUNT_COLLECTIONS = {
   LLM_CREDENTIALS: "llmCredentials",
-  ENTITLEMENTS: "entitlements",
   INGEST_STATE: "ingestState",
+  BILLING: "billing",
+  CHECKOUT_SESSIONS: "checkoutSessions",
 } as const;
 
 /** Limits for `POST /api/internal/ingest-tick` (Cloud Run request timeout is 300 s). */
@@ -477,3 +476,28 @@ export const INGEST_BATCH_LIMITS = {
   /** Backoff delay (ms) advertised when retrying after a transient provider error. */
   TRANSIENT_RETRY_DELAY_MS: 15 * 60_000,
 } as const;
+
+/** Plans, credits and hosted-AI fair-use caps (docs/ONBOARDING_AND_MONETIZATION.md §2). */
+export const BILLING = {
+  CURRENCY: "usd",
+  PRO_PRICE_CENTS: 2900,
+  TOPUP_PRICE_CENTS: 1000,
+  TOPUP_CREDITS: 50,
+  ANON_FREE_SPECS: 1,
+  FREE_MONTHLY_SPECS: 3,
+  PRO_MONTHLY_SPECS: 100,
+  FREE_PROJECT_LIMIT: 1,
+  ANALYSES_PER_DAY: { anon: 6, free: 6, pro: 60 },
+  ANON_IP_ACTIONS_PER_DAY: 10,
+  GLOBAL_FREE_ACTIONS_PER_DAY: 30,
+  GLOBAL_PRO_ACTIONS_PER_DAY: 60,
+  WINDOW_MS: 24 * 60 * 60 * 1000,
+  /** Free and anonymous hosted runs use Flash for both tiers to cap cost. */
+  FREE_HOSTED_MODELS: { fast: "gemini-3-flash-preview", deep: "gemini-3-flash-preview" },
+} as const;
+export const STRIPE_API_BASE = "https://api.stripe.com/v1";
+export const BILLING_ACCOUNT_DOC_ID = "account";
+export const TRY_LIMITS = { MIN_FEEDBACK_CHARS: 40 } as const;
+/** Client window events. */
+export const OPEN_UPGRADE_EVENT = "signalspec:open-upgrade";
+export const BILLING_CHANGED_EVENT = "signalspec:billing-changed";

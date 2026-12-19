@@ -76,7 +76,7 @@ export function SignalSpecMark({ className }: { className?: string }) {
 
 const NAV = [
   { href: '#how', label: 'How it works' },
-  { href: '#why', label: 'Why SignalSpec' },
+  { href: '#pricing', label: 'Pricing' },
   { href: '#privacy', label: 'Privacy' },
 ] as const;
 

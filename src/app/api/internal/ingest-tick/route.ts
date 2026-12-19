@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { OAuth2Client } from "google-auth-library";
 import { NextRequest, NextResponse } from "next/server";
+import { consumeHostedAI, HostedAIError } from "@/lib/billing/hostedAI";
+import { isProActive } from "@/lib/billing/plan";
 import { INGEST_TICK_LIMITS } from "@/lib/constants";
 import { updateWorkspaceBackground } from "@/lib/db/firestore";
 import { acquireIngestLease, releaseIngestLease } from "@/lib/db/ingestLeases";
@@ -13,6 +15,7 @@ import {
   recordBackgroundLLMOutcome,
   resolveBackgroundLLMContext,
 } from "@/lib/llm/backgroundContext";
+import type { LLMExecutionContext } from "@/lib/llm/structuredClient";
 import { redactSecrets } from "@/lib/security/crypto";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +26,7 @@ type ProjectTickStatus =
   | "processed"
   | "skipped_no_model"
   | "skipped_unindexed"
+  | "skipped_plan"
   | "locked"
   | "daily_cap"
   | "deferred"
@@ -74,7 +78,7 @@ async function verifySchedulerRequest(req: NextRequest): Promise<NextResponse | 
 
 async function recordSkipBackoff(
   workspaceId: string,
-  skipReason: "no_model" | "repo_not_indexed",
+  skipReason: "no_model" | "repo_not_indexed" | "plan_required",
   backoffMs: number,
 ): Promise<void> {
   await updateWorkspaceBackground(workspaceId, {
@@ -99,18 +103,40 @@ async function runProject(
     return { workspaceId, status: "skipped_unindexed" };
   }
 
-  const llm = await resolveBackgroundLLMContext(ownerGithubUserId);
-  if (!llm) {
+  if (!(await isProActive(ownerGithubUserId))) {
     await recordSkipBackoff(
       workspaceId,
-      "no_model",
+      "plan_required",
       INGEST_TICK_LIMITS.SKIP_BACKOFF_NO_MODEL_MS,
     );
-    return { workspaceId, status: "skipped_no_model" };
+    return { workspaceId, status: "skipped_plan" };
   }
 
+  const bgCtx = await resolveBackgroundLLMContext(ownerGithubUserId);
   const lease = await acquireIngestLease(workspaceId, holder);
   if (!lease.acquired) return { workspaceId, status: lease.reason };
+
+  let llm: LLMExecutionContext = bgCtx;
+  if (bgCtx.provider === "vertex") {
+    try {
+      const grant = await consumeHostedAI({
+        githubUserId: ownerGithubUserId,
+        kind: "analysis",
+      });
+      llm = grant.ctx;
+    } catch (err) {
+      await releaseIngestLease(workspaceId, holder);
+      if (err instanceof HostedAIError) {
+        await recordSkipBackoff(
+          workspaceId,
+          "no_model",
+          INGEST_TICK_LIMITS.SKIP_BACKOFF_NO_MODEL_MS,
+        );
+        return { workspaceId, status: "skipped_no_model" };
+      }
+      throw err;
+    }
+  }
 
   try {
     const summary = await processPendingFeedback(workspaceId, llm, {

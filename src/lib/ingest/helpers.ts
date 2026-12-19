@@ -4,18 +4,14 @@
  */
 
 import type { NextRequest } from "next/server";
-import { INGEST_BATCH_LIMITS, LLM_HEADERS } from "@/lib/constants";
+import { INGEST_BATCH_LIMITS } from "@/lib/constants";
 import { parseRepoPath, qualifyRepoPath, utf8ByteLength } from "@/lib/engine";
-import {
-  resolveAccountVertexContext,
-  resolveBackgroundLLMContext,
-} from "@/lib/llm/backgroundContext";
+import { resolveSavedKeyContext } from "@/lib/llm/backgroundContext";
 import {
   type LLMExecutionContext,
   LLMExecutionError,
   MissingLLMKeyError,
   resolveLLMExecutionContext,
-  VertexPaymentRequiredError,
 } from "@/lib/llm/structuredClient";
 import { normalizeRepoPath } from "@/lib/repo/tierSelector";
 import { redactSecrets } from "@/lib/security/crypto";
@@ -269,34 +265,35 @@ export function batchPendingItems(
   return batches;
 }
 
+export type InteractiveLLMResolution =
+  | { hosted: true }
+  | { hosted: false; ctx: LLMExecutionContext; viaAccount: boolean };
+
 /**
  * Interactive LLM context priority:
- *   1. Request `X-LLM-*` headers (or demo passcode / Vertex cookie) via `resolveLLMExecutionContext`
- *   2. Signed-in user's account saved key / Vertex entitlement via `resolveBackgroundLLMContext`
- *      (missing key), or just the account Vertex entitlement (`X-LLM-Provider: vertex` without cookie)
- *   3. Otherwise rethrows the original error
- * `viaAccount` is true only when the account fallback was used (never for session `X-LLM-*` keys).
+ *   1. Request `X-LLM-*` headers (or demo passcode) via `resolveLLMExecutionContext`
+ *   2. Signed-in user's healthy saved account key via `resolveSavedKeyContext`
+ *   3. Hosted SignalSpec AI fallback (`{ hosted: true }`)
+ * Forbidden-token and demo-rate-limit errors are rethrown unchanged.
+ * `viaAccount` is true only when the account saved key was used.
  */
 export async function resolveInteractiveLLMContext(
   req: NextRequest,
   githubUserId?: string,
-): Promise<{ ctx: LLMExecutionContext; viaAccount: boolean }> {
+): Promise<InteractiveLLMResolution> {
   try {
-    return { ctx: await resolveLLMExecutionContext(req), viaAccount: false };
+    return {
+      hosted: false,
+      ctx: await resolveLLMExecutionContext(req),
+      viaAccount: false,
+    };
   } catch (err) {
+    if (!(err instanceof MissingLLMKeyError)) throw err;
     if (githubUserId) {
-      const accountCtx =
-        err instanceof MissingLLMKeyError
-          ? await resolveBackgroundLLMContext(githubUserId)
-          : err instanceof VertexPaymentRequiredError
-            ? await resolveAccountVertexContext(githubUserId, {
-                fast: req.headers.get(LLM_HEADERS.MODEL_FAST)?.trim(),
-                deep: req.headers.get(LLM_HEADERS.MODEL_DEEP)?.trim(),
-              })
-            : null;
-      if (accountCtx) return { ctx: accountCtx, viaAccount: true };
+      const savedCtx = await resolveSavedKeyContext(githubUserId);
+      if (savedCtx) return { hosted: false, ctx: savedCtx, viaAccount: true };
     }
-    throw err;
+    return { hosted: true };
   }
 }
 
@@ -316,10 +313,7 @@ export function classifyBackgroundError(
   let code: BackgroundErrorCode = "PROVIDER_ERROR";
   let state: BackgroundProcessingState = "retrying";
 
-  if (err instanceof VertexPaymentRequiredError) {
-    code = "VERTEX_EXPIRED";
-    state = "paused";
-  } else if (err instanceof LLMExecutionError) {
+  if (err instanceof LLMExecutionError) {
     if (err.code === "LLM_AUTH_ERROR") {
       code = "KEY_INVALID";
       state = "paused";

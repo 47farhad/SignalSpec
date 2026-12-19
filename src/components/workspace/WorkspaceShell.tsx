@@ -14,16 +14,23 @@ import type {
   StoreFeedbackResponse,
 } from '@/types/signalspec';
 import { BACKGROUND_PROCESS_INTERVAL_MIN, DEMO_WORKSPACE_ID } from '@/lib/constants';
-import { buildFallbackLLMHeaders, hasInteractiveModel, useProcessingMode } from '@/hooks/useAccountKey';
+import { useProcessingMode } from '@/hooks/useAccountKey';
+import { useBillingStatus, notifyBillingChanged } from '@/hooks/useBillingStatus';
 import { useBYOKKeys } from '@/hooks/useBYOKKeys';
 import { useFeedbackInbox } from '@/hooks/useFeedbackInbox';
 import { useSSEStream } from '@/hooks/useSSEStream';
 import { repoStatus, useProjects } from '@/hooks/useProjects';
 import { useWorkspaceState } from '@/hooks/useWorkspaceState';
-import { Badge, Button, buttonClasses, cn } from '@/components/ui';
+import { Badge, Button, Card, buttonClasses, cn } from '@/components/ui';
+import { CreditMeter } from '@/components/billing/CreditMeter';
+import { openUpgrade, paymentRequiredDetail } from '@/components/billing/openUpgrade';
 import { RepoGraphDrawer } from '@/components/modals/RepoGraphDrawer';
 import { EvidenceDrawer } from '@/components/evidence/EvidenceDrawer';
 import { DualHandoffPanel } from '@/components/handoff/DualHandoffPanel';
+import { AhaSummary } from '@/components/onboarding/AhaSummary';
+import { ConnectRepoDialog } from '@/components/onboarding/ConnectRepoDialog';
+import { DemoTour } from '@/components/onboarding/DemoTour';
+import { FirstRunProgress } from '@/components/onboarding/FirstRunProgress';
 import { BackgroundStatus, sourceLine } from '@/components/projects/BackgroundStatus';
 import { ProjectNotice, SignInNotice } from '@/components/projects/ProjectOnboarding';
 import { ProjectSetupCard } from '@/components/projects/ProjectSetupCard';
@@ -119,31 +126,31 @@ function ChapterNav({ chapters, backHref }: { chapters: Chapter[]; backHref: str
 export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) {
   const router = useRouter();
   const { issueId } = useParams<{ issueId?: string }>();
-  const entryMode = useSearchParams().get('entry');
+  const searchParams = useSearchParams();
+  const entryMode = searchParams.get('entry');
+  const resumeParam = searchParams.get('resume');
+  const unlockedParam = searchParams.get('unlocked');
   const projects = useProjects();
   const auth = projects?.auth;
-  const canFetchPrivate = projectId !== DEMO_WORKSPACE_ID && (!auth || (auth.status === 'ready' && auth.me.authenticated));
+  const signedOut = auth?.status === 'ready' && !auth.me.authenticated;
+  // Everything but the demo loads from the API: anonymous projects authorise by their cookie.
+  const canFetchPrivate = projectId !== DEMO_WORKSPACE_ID;
   const ws = useWorkspaceState(projectId, initialData, issueId ?? null, canFetchPrivate);
   const { workspace, latestRun, selectedCluster, compiledSpec, refreshWorkspace, pollBackground, setSignalRun, upsertSolutionSet } = ws;
   const byok = useBYOKKeys();
   const processing = useProcessingMode(canFetchPrivate);
-  const modelInput = {
-    hasSessionKey: byok.hasActiveKey,
-    hasPasscode: byok.hasPasscode,
-    credential: processing.credential,
-    vertexEntitled: processing.vertexEntitled,
-  };
-  // Interactive runs use session key → healthy saved key → Vertex entitlement (account or cookie).
-  const canProcess = hasInteractiveModel(modelInput);
-  const fallbackHeadersRef = useRef<Record<string, string>>({});
-  fallbackHeadersRef.current = buildFallbackLLMHeaders(modelInput);
+  const billing = useBillingStatus(canFetchPrivate);
+  const isPro = billing.status?.plan === 'pro';
+  const usingOwnKey = byok.hasActiveKey || byok.hasPasscode || Boolean(processing.credential && !processing.credential.lastError);
 
   const feedbackStream = useSSEStream();
   const solveStream = useSSEStream();
   const { runStream: runFeedbackStream } = feedbackStream;
   const { runStream: runSolveStream } = solveStream;
 
-  const [showDemoReplay, setShowDemoReplay] = useState(entryMode === 'demo' && projectId === DEMO_WORKSPACE_ID);
+  const [showTour, setShowTour] = useState(entryMode === 'demo' && projectId === DEMO_WORKSPACE_ID);
+  const [firstRunDone, setFirstRunDone] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
   const [ingestOpen, setIngestOpen] = useState(false);
   const [runToast, setRunToast] = useState<string | null>(null);
   const [activityKind, setActivityKind] = useState<'process' | 'rebuild'>('process');
@@ -232,11 +239,11 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
       setActivityKind('process');
       const body: RunSignalsRequest = { workspaceId: projectId, ...submission };
       void runFeedbackStream('/api/signals/run', body, {
-        headers: fallbackHeadersRef.current,
         onStageComplete: (stage, payload) => {
           if (stage === 'stage_2') setSignalRun((payload as SignalRunDoc | null) ?? null);
         },
         onComplete: (done) => {
+          notifyBillingChanged();
           void refreshWorkspace();
           void feedbackInbox.refreshInbox();
           setIngestOpen(false);
@@ -294,7 +301,6 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
     setActivityKind('rebuild');
     let issueCount = 0;
     void runFeedbackStream(`/api/projects/${encodeURIComponent(projectId)}/rebuild`, undefined, {
-      headers: fallbackHeadersRef.current,
       onStageComplete: (stage, payload) => {
         if (stage !== 'rebuild') return;
         const run = (payload as SignalRunDoc | null) ?? null;
@@ -302,6 +308,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
         setSignalRun(run);
       },
       onComplete: () => {
+        notifyBillingChanged();
         void refreshWorkspace();
         setRunToast(`Issues rebuilt. ${issueCount} ${issueCount === 1 ? 'issue' : 'issues'} · your merges and splits were kept.`);
       },
@@ -379,19 +386,58 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
 
   // ---- Stage 4 · On-demand issue solve -----------------------------------
 
-  const solveCluster = useCallback(
+  const quoteCount = ws.effectiveSignals.filter((s) => s.verified && !s.excluded).length;
+  const issueCount = ws.rankedClusters.length;
+
+  /** Out of credits → the upgrade modal (no request); otherwise streams the solve and opens the modal on a 402. */
+  const requestSolve = useCallback(
     (clusterId: string) => {
+      const resume = `/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(clusterId)}?resume=solve`;
+      const stats = issueCount > 0 ? { issues: issueCount, quotes: quoteCount } : undefined;
+      if (!usingOwnKey && billing.status?.credits.remaining === 0) {
+        openUpgrade({ variant: 'credits', resume, stats });
+        return;
+      }
       setSolvingClusterId(clusterId);
       const body: SolveClusterRequest = { workspaceId: projectId, clusterId };
       void runSolveStream(`/api/clusters/${encodeURIComponent(clusterId)}/solve`, body, {
-        headers: fallbackHeadersRef.current,
         onStageComplete: (stage, payload) => {
           if (stage === 'stage_4') upsertSolutionSet(clusterId, payload as SolutionSetDoc);
         },
+        onComplete: notifyBillingChanged,
+        onError: (error) => {
+          const detail = error.status === 402 ? paymentRequiredDetail({ code: error.code }, resume, stats) : null;
+          if (detail) openUpgrade(detail);
+          notifyBillingChanged();
+        },
       });
     },
-    [projectId, runSolveStream, upsertSolutionSet],
+    [projectId, usingOwnKey, billing.status, runSolveStream, upsertSolutionSet, issueCount, quoteCount],
   );
+
+  const watchFeedback = () =>
+    openUpgrade({
+      variant: 'feature',
+      feature: 'background',
+      resume: `/projects/${encodeURIComponent(projectId)}?resume=watch`,
+      stats: issueCount > 0 ? { issues: issueCount, quotes: quoteCount } : undefined,
+    });
+
+  // `?resume=` / `?unlocked=` (set by the upgrade flow): pick up where the user left off, once per mount.
+  const resumedRef = useRef('');
+  useEffect(() => {
+    if (!resumeParam && !unlockedParam) return;
+    const resumeKey = `${resumeParam ?? ''}|${unlockedParam ?? ''}|${issueId ?? ''}`;
+    if (resumedRef.current === resumeKey || ws.status !== 'ready' || billing.loading) return;
+    resumedRef.current = resumeKey;
+    if (unlockedParam === 'pro') setRunToast('You’re on Pro. 100 specs a month, private repos and feedback watching are on.');
+    if (unlockedParam === 'credits') setRunToast('50 specs added.');
+    if (resumeParam === 'watch' && isPro) setRunToast(`Watching your feedback. New items are processed every ${BACKGROUND_PROCESS_INTERVAL_MIN} min.`);
+    if (resumeParam === 'private-repo') projects?.openSettings(projectId);
+    if (resumeParam === 'solve' && selectedCluster && !ws.selectedSolutionSet) requestSolve(selectedCluster.id);
+    const path = `/projects/${encodeURIComponent(projectId)}${issueId ? `/issues/${encodeURIComponent(issueId)}` : ''}`;
+    router.replace(entryMode ? `${path}?entry=${encodeURIComponent(entryMode)}` : path);
+  }, [ws.status, ws.selectedSolutionSet, billing.loading, resumeParam, unlockedParam, isPro, projects, projectId, selectedCluster, requestSolve, router, issueId, entryMode]);
 
   const openBYOK = byok.openBYOKModal;
   const feedbackRail = (
@@ -409,13 +455,18 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
   // ---- Gates, loading, errors --------------------------------------------
 
   const here = typeof window === 'undefined' ? `/projects/${projectId}` : window.location.pathname;
-  if (projectId !== DEMO_WORKSPACE_ID && auth?.status === 'ready' && !auth.me.authenticated) {
-    return <SignInNotice title="Sign in to open this project" returnTo={here} oauthConfigured={auth.me.githubOAuthConfigured} />;
-  }
 
   if (ws.status === 'loading' || !workspace) {
     if (ws.status === 'error') {
-      if (ws.loadStatus === 401) return <SignInNotice title="Your GitHub session expired." returnTo={here} />;
+      if (ws.loadStatus === 401 || (ws.loadStatus === 403 && signedOut)) {
+        return (
+          <SignInNotice
+            title={signedOut ? 'Sign in to open this project' : 'Your GitHub session expired.'}
+            returnTo={here}
+            oauthConfigured={auth?.status === 'ready' ? auth.me.githubOAuthConfigured : undefined}
+          />
+        );
+      }
       const missing = ws.loadStatus === 403 || ws.loadStatus === 404 || ws.loadStatus === 410;
       return (
         <ProjectNotice
@@ -468,7 +519,6 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
   const indexedCount = statuses.filter((s) => s.status === 'indexed').length;
   const indexingCount = statuses.filter((s) => s.status === 'indexing').length;
   const notIndexed = statuses.filter((s) => s.status !== 'indexed').map((s) => s.repo.repoFullName);
-  const activeSignalCount = ws.effectiveSignals.filter((s) => s.verified && !s.excluded).length;
   const selectedScore = selectedCluster ? (ws.rankedClusters.find((r) => r.clusterId === selectedCluster.id) ?? null) : null;
   const solving = solvingClusterId !== null && solvingClusterId === selectedCluster?.id;
   const hasSpec = Boolean(ws.selectedSolutionSet && compiledSpec);
@@ -493,16 +543,33 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
     indexedCount === 0
       ? repos[0]
         ? `Index ${repos[0].repoFullName} first.`
-        : 'Add and index a repository first.'
+        : 'Connect a repo first.'
       : unindexedForIssue
         ? `Index ${unindexedForIssue} first.`
         : null;
-  const addFeedbackBlocked = !isDemo && indexedCount === 0;
+  const addFeedbackBlocked = !isDemo && repos.length > 0 && indexedCount === 0;
+  const firstRun = entryMode === 'try' && !isDemo && latestRun === null && !firstRunDone;
+  const isAnon = workspace.ownerType === 'anon';
   const openSettings = () => projects?.openSettings(projectId);
   const graphTarget = projects?.repoGraphTarget?.projectId === projectId ? projects.repoGraphTarget : null;
   const overview = !issueId;
   const repoCountLabel = `${repos.length} ${repos.length === 1 ? 'repo' : 'repos'}`;
   const Name = overview ? 'h1' : 'span';
+  const ahaProps = {
+    projectId,
+    rankedClusters: ws.rankedClusters,
+    clusters: ws.clusters,
+    signalsById: ws.signalsById,
+    quoteCount,
+    primaryRepoFullName: primaryRepo,
+    hasRepo: repos.length > 0,
+    isPro,
+    billing: billing.status,
+    usingOwnKey,
+    onSelectCitation: ws.openEvidenceForSignal,
+    onConnectRepo: () => setConnectOpen(true),
+    demo: isDemo,
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-canvas">
@@ -540,9 +607,10 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
               demo={isDemo}
               activity={feedbackStream.isStreaming ? activityKind : null}
               percent={feedbackStream.progress?.percent ?? null}
-              canProcess={canProcess}
+              canProcess
               onProcessNow={() => processNow({})}
-              onSetUp={(tab) => openBYOK(tab ? { provider: tab } : undefined)}
+              onSetUp={() => openBYOK()}
+              onWatch={watchFeedback}
             >
               {feedbackStream.isStreaming && !ingestOpen && feedbackRail}
             </BackgroundStatus>
@@ -552,7 +620,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
         <div className="order-last flex w-full min-w-0 items-center gap-2 md:order-none md:mx-auto md:w-auto">
           {latestRun && (
             <span className="text-meta text-fg-subtle">
-              <span className="font-mono tabular-nums text-fg">{activeSignalCount}</span> signals ·{' '}
+              <span className="font-mono tabular-nums text-fg">{quoteCount}</span> signals ·{' '}
               <span className="font-mono tabular-nums text-fg">{ws.dedupResult.uniqueAccountCount}</span> accounts
             </span>
           )}
@@ -572,6 +640,16 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
         </div>
 
         <div className="ml-auto flex items-center gap-1">
+          {!isDemo && <CreditMeter status={billing.status} usingOwnKey={usingOwnKey} className="mr-1" />}
+          {isAnon && (
+            <a
+              href={`/api/auth/github/login?returnTo=${encodeURIComponent(here)}`}
+              title="Projects you start without signing in are kept for 24 hours."
+              className={buttonClasses('secondary', 'sm')}
+            >
+              Save this project
+            </a>
+          )}
           <Button
             size="sm"
             variant="ghost"
@@ -598,7 +676,17 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
 
       {/* ---- Issues rail + detail ----------------------------------------- */}
       <div className="flex min-h-0 flex-1 flex-col xl:flex-row">
-        <aside className={cn('w-full shrink-0 overflow-y-auto border-line xl:block xl:w-[340px] xl:border-r', issueId ? 'hidden' : 'block')}>
+        <aside
+          className={cn(
+            'w-full shrink-0 overflow-y-auto border-line xl:w-[340px] xl:border-r',
+            firstRun ? 'hidden' : issueId ? 'hidden xl:block' : 'block',
+          )}
+        >
+          {overview && ws.rankedClusters.length > 0 && (
+            <div className="px-4 pt-4 xl:hidden">
+              <AhaSummary {...ahaProps} />
+            </div>
+          )}
           <OpportunityQueuePane
             rankedClusters={ws.rankedClusters}
             clusters={ws.clusters}
@@ -625,15 +713,13 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
                       {ws.pendingCount} {ws.pendingCount === 1 ? 'item' : 'items'} waiting to be processed.
                     </p>
                     {processing.mode === 'none' && (
-                      <Button variant="primary" onClick={openBYOK}>
-                        Set up background processing
+                      <Button variant="primary" onClick={watchFeedback}>
+                        Watch my feedback
                       </Button>
                     )}
-                    {canProcess && (
-                      <Button variant={processing.mode === 'none' ? 'ghost' : 'secondary'} onClick={() => processNow({})} disabled={feedbackStream.isStreaming}>
-                        Process now
-                      </Button>
-                    )}
+                    <Button variant={processing.mode === 'none' ? 'ghost' : 'secondary'} onClick={() => processNow({})} disabled={feedbackStream.isStreaming}>
+                      Process now
+                    </Button>
                   </>
                 ) : (
                   <>
@@ -652,11 +738,22 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
           />
         </aside>
 
-        <main id="workspace-main" className={cn('relative min-h-0 min-w-0 flex-1 flex-col border-t border-line xl:flex xl:overflow-y-auto xl:border-t-0', issueId ? 'flex overflow-y-auto' : 'hidden')}>
+        <main id="workspace-main" className={cn('relative min-h-0 min-w-0 flex-1 flex-col border-t border-line xl:flex xl:overflow-y-auto xl:border-t-0', issueId || firstRun ? 'flex overflow-y-auto' : 'hidden')}>
           {selectedCluster && <ChapterNav chapters={chapters} backHref={`/projects/${encodeURIComponent(projectId)}`} />}
 
           <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-18 px-5 pb-24 pt-8 lg:px-10">
-            {!isDemo && !selectedCluster && (
+            {firstRun && (
+              <FirstRunProgress
+                projectId={projectId}
+                repos={repos}
+                onDone={() => {
+                  setFirstRunDone(true);
+                  void refreshWorkspace();
+                }}
+              />
+            )}
+
+            {!isDemo && !selectedCluster && !firstRun && (
               <ProjectSetupCard
                 projectId={projectId}
                 repos={repos}
@@ -667,8 +764,16 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
               />
             )}
 
-            {selectedCluster ? (
+            {firstRun ? null : selectedCluster ? (
               <>
+                {!isDemo && repos.length === 0 && (
+                  <Card className="flex flex-wrap items-center justify-between gap-3 p-5">
+                    <p className="text-[13px] font-medium text-fg">Connect a repo to write this spec.</p>
+                    <Button variant="primary" onClick={() => setConnectOpen(true)}>
+                      Connect a repo
+                    </Button>
+                  </Card>
+                )}
                 <SolutionOptionsComparison
                   cluster={selectedCluster}
                   score={selectedScore}
@@ -678,7 +783,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
                   solutionSet={ws.selectedSolutionSet}
                   selectedOptionTier={compiledSpec?.selectedOptionTier ?? null}
                   onSelectOption={(tier) => ws.selectOptionTier(selectedCluster.id, tier)}
-                  onGenerate={() => solveCluster(selectedCluster.id)}
+                  onGenerate={() => requestSolve(selectedCluster.id)}
                   isGenerating={solving && solveStream.isStreaming}
                   generateDisabledReason={solveBlockedReason}
                   generationRail={
@@ -689,8 +794,15 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
                         completedStages={solveStream.completedStages}
                         error={solveStream.error}
                         onCancel={solveStream.cancelStream}
-                        onRetry={() => solveCluster(selectedCluster.id)}
+                        onRetry={() => requestSolve(selectedCluster.id)}
                         onConfigureKey={openBYOK}
+                        onUpgrade={() =>
+                          openUpgrade({
+                            variant: 'credits',
+                            resume: `/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(selectedCluster.id)}?resume=solve`,
+                            stats: issueCount > 0 ? { issues: issueCount, quotes: quoteCount } : undefined,
+                          })
+                        }
                       />
                     ) : null
                   }
@@ -718,6 +830,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
                       repoSource={workspace.repoSource}
                       cluster={selectedCluster}
                       compiledSpec={compiledSpec}
+                      locked={!isPro}
                     />
                   </section>
                 )}
@@ -730,10 +843,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
                 </Link>
               </div>
             ) : ws.rankedClusters.length > 0 ? (
-              <div className="flex min-h-[40vh] flex-col items-center justify-center gap-2 text-center">
-                <p className="text-[13px] text-fg-muted">Select an issue to solve it.</p>
-                <p className="text-meta text-fg-subtle">Press 1 / 2 / 3 to re-rank issues by strategy lens.</p>
-              </div>
+              <AhaSummary {...ahaProps} />
             ) : (
               latestRun && (
                 <div className="flex min-h-[40vh] flex-col items-center justify-center">
@@ -745,16 +855,19 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
         </main>
       </div>
 
-      {/* ---- Path A replay toast (never modal: lens shortcuts stay live) ---- */}
-      {showDemoReplay && (
-        <div className="fixed bottom-5 left-5 z-40 w-[calc(100vw-2.5rem)] animate-toast-in rounded-paper bg-surface p-4 shadow-overlay sm:w-[360px] lg:left-[280px] xl:left-[284px]">
-          <p className="mb-3 text-meta font-medium text-fg-subtle">Replaying the pipeline</p>
-          <SSEProgressRail demoReplay onDemoReplayComplete={() => setShowDemoReplay(false)} />
-        </div>
+      {/* ---- Demo coach marks (never modal: lens shortcuts stay live) ---- */}
+      {showTour && isDemo && ws.rankedClusters[0] && (
+        <DemoTour
+          topClusterId={ws.rankedClusters[0].clusterId}
+          issueCount={issueCount}
+          quoteCount={quoteCount}
+          onSelectRecommended={() => ws.selectOptionTier(ws.rankedClusters[0].clusterId, 'A')}
+          onClose={() => setShowTour(false)}
+        />
       )}
 
       {/* ---- Feedback run summary toast (never modal: lens shortcuts stay live) ---- */}
-      {runToast && !showDemoReplay && (
+      {runToast && (
         <div
           role="status"
           aria-live="polite"
@@ -779,12 +892,12 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
         workspaceId={projectId}
         inbox={feedbackInbox}
         readOnly={isDemo}
-        repoIndexed={indexedCount > 0}
+        repoIndexed={repos.length === 0 || indexedCount > 0}
         pendingRepos={notIndexed}
         pendingCount={ws.pendingCount}
         storedCount={ws.storedCount}
         retentionDays={ws.retentionDays}
-        hasCredentials={canProcess}
+        hasCredentials
         isStreaming={feedbackStream.isStreaming}
         rebuilding={ws.background?.state === 'rebuilding' || (feedbackStream.isStreaming && activityKind === 'rebuild')}
         statusLine={
@@ -797,9 +910,10 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
               credential={processing.credential}
               demo={isDemo}
               activity={feedbackStream.isStreaming ? activityKind : null}
-              canProcess={canProcess}
+              canProcess
               onProcessNow={() => processNow({})}
-              onSetUp={(tab) => openBYOK(tab ? { provider: tab } : undefined)}
+              onSetUp={() => openBYOK()}
+              onWatch={watchFeedback}
             />
           )
         }
@@ -826,6 +940,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
         primaryRepoFullName={primaryRepo}
         onUpdateSignalOverride={ws.updateSignalOverride}
       />
+      <ConnectRepoDialog open={connectOpen} onClose={() => setConnectOpen(false)} projectId={projectId} />
     </div>
   );
 }

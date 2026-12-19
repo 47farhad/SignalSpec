@@ -2,11 +2,23 @@ import crypto from "node:crypto";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockVerifyIdToken, mockListPending, mockProcessPending } = vi.hoisted(() => ({
+const { mockVerifyIdToken, mockListPending, mockProcessPending, mockIsProActive, mockConsumeHostedAI } = vi.hoisted(() => ({
   mockVerifyIdToken: vi.fn(),
   mockListPending: vi.fn(),
   mockProcessPending: vi.fn(),
+  mockIsProActive: vi.fn<(uid: string) => Promise<boolean>>(async () => true),
+  mockConsumeHostedAI: vi.fn(),
 }));
+
+vi.mock("@/lib/billing/plan", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/billing/plan")>();
+  return { ...actual, isProActive: mockIsProActive };
+});
+
+vi.mock("@/lib/billing/hostedAI", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/billing/hostedAI")>();
+  return { ...actual, consumeHostedAI: mockConsumeHostedAI };
+});
 
 vi.mock("google-auth-library", () => ({
   OAuth2Client: class {
@@ -20,10 +32,9 @@ vi.mock("@/lib/ingest", () => ({
 }));
 
 import { DELETE, GET, PUT } from "@/app/api/account/llm-key/route";
-import { GET as entitlementGet } from "@/app/api/billing/entitlement/route";
-import { POST as checkoutPost } from "@/app/api/billing/mock-checkout/route";
 import { POST as tickPost } from "@/app/api/internal/ingest-tick/route";
-import { INGEST_TICK_LIMITS, SESSION_COOKIES } from "@/lib/constants";
+import { HostedAIError } from "@/lib/billing/hostedAI";
+import { DEFAULT_PROVIDER_MODELS, INGEST_TICK_LIMITS, SESSION_COOKIES } from "@/lib/constants";
 import { acquireIngestLease, releaseIngestLease } from "@/lib/db/ingestLeases";
 import {
   createProject,
@@ -32,8 +43,8 @@ import {
   resetMemoryDbForTests,
   updateWorkspaceBackground,
 } from "@/lib/db/firestore";
-import { saveAccountVertexEntitlement, saveLLMCredential } from "@/lib/db/llmCredentials";
-import { createVertexEntitlementPayload, encryptPayload } from "@/lib/security/crypto";
+import { saveLLMCredential } from "@/lib/db/llmCredentials";
+import { encryptPayload } from "@/lib/security/crypto";
 import type { GitHubSessionPayload } from "@/types/signalspec";
 
 const USER = "777001";
@@ -94,6 +105,17 @@ beforeEach(() => {
     newIssueIds: [],
     updatedIssueIds: [],
   }));
+  mockIsProActive.mockReset().mockResolvedValue(true);
+  mockConsumeHostedAI.mockReset().mockResolvedValue({
+    ctx: {
+      provider: "vertex",
+      apiKey: "",
+      modelFast: DEFAULT_PROVIDER_MODELS.vertex.fast,
+      modelDeep: DEFAULT_PROVIDER_MODELS.vertex.deep,
+      usedFallbackKey: false,
+    },
+    refund: vi.fn(async () => {}),
+  });
 });
 
 afterEach(() => {
@@ -148,7 +170,7 @@ describe("/api/account/llm-key", () => {
     const cookie = sessionCookie();
     const at = new Date().toISOString();
     const keyPaused = await createProject({ githubUserId: USER, name: "Key paused" });
-    const vertexPaused = await createProject({ githubUserId: USER, name: "Vertex paused" });
+    const rateLimitedPaused = await createProject({ githubUserId: USER, name: "Rate-limited paused" });
     const foreign = await createProject({ githubUserId: "888", name: "Foreign" });
     const noModel = await createProject({ githubUserId: USER, name: "No model backoff" });
     await updateWorkspaceBackground(noModel.id, {
@@ -159,9 +181,9 @@ describe("/api/account/llm-key", () => {
       state: "paused",
       lastError: { code: "KEY_INVALID", message: "rejected", at },
     });
-    await updateWorkspaceBackground(vertexPaused.id, {
+    await updateWorkspaceBackground(rateLimitedPaused.id, {
       state: "paused",
-      lastError: { code: "VERTEX_EXPIRED", message: "expired", at },
+      lastError: { code: "RATE_LIMITED", message: "rate limited", at },
     });
     await updateWorkspaceBackground(foreign.id, {
       state: "paused",
@@ -177,7 +199,7 @@ describe("/api/account/llm-key", () => {
       state: "idle",
       lastError: null,
     });
-    expect((await getProjectForUser(vertexPaused.id, USER)).background?.state).toBe("paused");
+    expect((await getProjectForUser(rateLimitedPaused.id, USER)).background?.state).toBe("paused");
     expect((await getProjectForUser(foreign.id, "888")).background?.state).toBe("paused");
     expect((await getProjectForUser(noModel.id, USER)).background).toMatchObject({
       nextEligibleAt: null,
@@ -205,66 +227,6 @@ describe("/api/account/llm-key", () => {
   });
 });
 
-describe("account Vertex entitlement", () => {
-  const card = { cardNumber: "4242 0042 4242 4242", expiry: "12/99", cvc: "123" };
-
-  it("resumes VERTEX_EXPIRED pauses and clears no-model backoff on signed-in checkout", async () => {
-    const vertexPaused = await createProject({ githubUserId: USER, name: "Vertex paused" });
-    const noModel = await createProject({ githubUserId: USER, name: "No model backoff" });
-    await updateWorkspaceBackground(vertexPaused.id, {
-      state: "paused",
-      lastError: { code: "VERTEX_EXPIRED", message: "expired", at: new Date().toISOString() },
-    });
-    await updateWorkspaceBackground(noModel.id, {
-      nextEligibleAt: new Date(Date.now() + 3_600_000).toISOString(),
-      skipReason: "no_model",
-    });
-
-    const paid = await checkoutPost(req("/api/billing/mock-checkout", { method: "POST", cookie: sessionCookie(), body: card }));
-    expect(paid.status).toBe(200);
-
-    expect((await getProjectForUser(vertexPaused.id, USER)).background).toMatchObject({ state: "idle", lastError: null });
-    expect((await getProjectForUser(noModel.id, USER)).background).toMatchObject({ nextEligibleAt: null, skipReason: null });
-  });
-
-  it("persists the entitlement for signed-in checkout and restores the cookie elsewhere", async () => {
-    const cookie = sessionCookie();
-    const paid = await checkoutPost(req("/api/billing/mock-checkout", { method: "POST", cookie, body: card }));
-    expect(paid.status).toBe(200);
-
-    const dump = JSON.stringify(Array.from(globalThis.__signalspecMemoryDb?.docs.entries() ?? []));
-    expect(dump).toContain(`users/${USER}/entitlements/vertex`);
-    for (const secret of ["4242004242424242", "4242 0042", "12/99", "\"123\""]) {
-      expect(dump).not.toContain(secret);
-    }
-
-    // Fresh browser: session cookie only, no entitlement cookie.
-    const res = await entitlementGet(req("/api/billing/entitlement", { cookie }));
-    const json = await res.json();
-    expect(json).toMatchObject({ vertexEntitled: true, accountVertexEntitled: true });
-    expect(typeof json.accountExpiresAt).toBe("number");
-    expect(res.headers.get("set-cookie") ?? "").toContain(SESSION_COOKIES.VERTEX_ENTITLEMENT_COOKIE);
-  });
-
-  it("does not persist anything for anonymous checkout", async () => {
-    await checkoutPost(req("/api/billing/mock-checkout", { method: "POST", body: card }));
-    expect(globalThis.__signalspecMemoryDb?.docs.size ?? 0).toBe(0);
-    const res = await entitlementGet(req("/api/billing/entitlement", { cookie: sessionCookie() }));
-    expect(await res.json()).toEqual({ vertexEntitled: false, accountVertexEntitled: false });
-  });
-
-  it("returns expiredAt when an account entitlement exists but has expired", async () => {
-    const expiredAt = Date.now() - 60_000;
-    await saveAccountVertexEntitlement(USER, { ...createVertexEntitlementPayload(), expiresAt: expiredAt });
-    const res = await entitlementGet(req("/api/billing/entitlement", { cookie: sessionCookie() }));
-    expect(await res.json()).toEqual({
-      vertexEntitled: false,
-      expiredAt,
-      accountVertexEntitled: false,
-    });
-  });
-});
-
 describe("POST /api/internal/ingest-tick", () => {
   it("rejects missing, invalid, wrong-audience, and wrong-email tokens", async () => {
     expect((await tickPost(req("/api/internal/ingest-tick", { method: "POST" }))).status).toBe(401);
@@ -282,11 +244,18 @@ describe("POST /api/internal/ingest-tick", () => {
     expect((await tick()).status).toBe(503);
   });
 
-  it("skips projects without a model and processes those with one, within limits", async () => {
+  it("skips non-Pro projects with plan_required backoff and processes Pro projects with saved key or hosted AI", async () => {
     await saveLLMCredential(USER, { provider: "anthropic", apiKey: KEY });
+    mockIsProActive.mockImplementation(async (uid: string) => uid !== "555");
+    const freeProj = await createProject({
+      githubUserId: "555",
+      name: "Free",
+      repos: [{ repoFullName: "acme/free", repoSource: "public" }],
+    });
     mockListPending.mockResolvedValue([
-      { workspaceId: "ws_model", ownerGithubUserId: USER },
-      { workspaceId: "ws_nomodel", ownerGithubUserId: "555" },
+      { workspaceId: "ws_saved", ownerGithubUserId: USER },
+      { workspaceId: "ws_hosted", ownerGithubUserId: "888" },
+      { workspaceId: freeProj.id, ownerGithubUserId: "555" },
     ]);
 
     const res = await tick();
@@ -294,15 +263,33 @@ describe("POST /api/internal/ingest-tick", () => {
     const text = await res.text();
     expect(text).not.toContain(KEY);
     const body = JSON.parse(text);
-    expect(body.counts).toEqual({ processed: 1, skipped_no_model: 1 });
+    expect(body.counts).toEqual({ processed: 2, skipped_plan: 1 });
     expect(mockListPending).toHaveBeenCalledWith(INGEST_TICK_LIMITS.MAX_CANDIDATES_PER_TICK);
-    expect(mockProcessPending).toHaveBeenCalledTimes(1);
+    expect(mockProcessPending).toHaveBeenCalledTimes(2);
+    expect(mockConsumeHostedAI).toHaveBeenCalledTimes(1);
+    expect(mockConsumeHostedAI).toHaveBeenCalledWith({
+      githubUserId: "888",
+      kind: "analysis",
+    });
 
-    const [workspaceId, llm, opts] = mockProcessPending.mock.calls[0];
-    expect(workspaceId).toBe("ws_model");
-    expect(llm).toMatchObject({ provider: "anthropic", apiKey: KEY });
-    expect(opts.maxItems).toBe(INGEST_TICK_LIMITS.MAX_ITEMS_PER_PROJECT);
-    expect(opts.deadlineMs).toBeLessThanOrEqual(Date.now() + INGEST_TICK_LIMITS.PER_PROJECT_BUDGET_MS);
+    const [savedWs, savedLlm, savedOpts] = mockProcessPending.mock.calls[0];
+    expect(savedWs).toBe("ws_saved");
+    expect(savedLlm).toMatchObject({ provider: "anthropic", apiKey: KEY });
+    expect(savedOpts.maxItems).toBe(INGEST_TICK_LIMITS.MAX_ITEMS_PER_PROJECT);
+    expect(savedOpts.deadlineMs).toBeLessThanOrEqual(Date.now() + INGEST_TICK_LIMITS.PER_PROJECT_BUDGET_MS);
+
+    const [hostedWs, hostedLlm] = mockProcessPending.mock.calls[1];
+    expect(hostedWs).toBe("ws_hosted");
+    expect(hostedLlm).toMatchObject({
+      provider: "vertex",
+      apiKey: "",
+      modelFast: DEFAULT_PROVIDER_MODELS.vertex.fast,
+      modelDeep: DEFAULT_PROVIDER_MODELS.vertex.deep,
+    });
+
+    const freeAfter = await getProjectForUser(freeProj.id, "555");
+    expect(freeAfter.background?.skipReason).toBe("plan_required");
+    expect(Date.parse(freeAfter.background?.nextEligibleAt ?? "")).toBeGreaterThan(Date.now());
   });
 
   it("caps projects per tick and enforces the per-project daily run cap", async () => {
@@ -325,8 +312,11 @@ describe("POST /api/internal/ingest-tick", () => {
     expect(mockProcessPending).toHaveBeenCalledTimes(INGEST_TICK_LIMITS.MAX_PROJECTS_PER_TICK);
   });
 
-  it("does not starve behind 20 no-model/unindexed projects, skips leasing unindexed ones, and records backoff", async () => {
+  it("does not starve behind 20 capped/unindexed projects, skips leasing unindexed ones, and records backoff", async () => {
     await saveLLMCredential(USER, { provider: "anthropic", apiKey: KEY });
+    mockConsumeHostedAI.mockRejectedValue(
+      new HostedAIError(429, "HOSTED_AI_DAILY_LIMIT", "pro", "Daily cap hit."),
+    );
     const noModelProj = await createProject({
       githubUserId: "555",
       name: "No Model",
@@ -363,15 +353,10 @@ describe("POST /api/internal/ingest-tick", () => {
     expect(mockProcessPending).toHaveBeenCalledTimes(1);
     expect(mockProcessPending.mock.calls[0][0]).toBe(runnableProj.id);
 
-    // Unindexed and no-model projects never acquire a lease / consume runsToday.
+    // Unindexed projects never acquire a lease / consume runsToday.
     expect(
       listMemoryDbPathsForTests().some(
         (p) => p.includes("ingestState/lease") && p.includes(unindexedProj.id),
-      ),
-    ).toBe(false);
-    expect(
-      listMemoryDbPathsForTests().some(
-        (p) => p.includes("ingestState/lease") && p.includes(noModelProj.id),
       ),
     ).toBe(false);
 

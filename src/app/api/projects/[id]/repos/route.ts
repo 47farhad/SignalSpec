@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { isProActive, proRequiredResponse } from "@/lib/billing/plan";
 import {
   addRepoToProject,
   getProjectForUser,
@@ -70,8 +71,15 @@ export async function POST(
 
   try {
     const normalized = normalizeProjectRepoInput(parsed.data);
-    // Verify project ownership before calling GitHub.
+    // Verify project ownership before checking plan gate or calling GitHub.
     await getProjectForUser(id, auth.session.githubUserId);
+
+    if (
+      normalized.repoSource === "oauth" &&
+      !(await isProActive(auth.session.githubUserId))
+    ) {
+      return proRequiredResponse("private_repos");
+    }
 
     if (normalized.repoSource === "public" || normalized.repoSource === "oauth") {
       try {

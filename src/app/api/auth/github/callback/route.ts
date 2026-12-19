@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { DEFAULT_POST_AUTH_PATH } from "@/lib/constants";
+import { DEFAULT_POST_AUTH_PATH, SESSION_COOKIES } from "@/lib/constants";
+import { claimAnonSession } from "@/lib/db/billing";
 import {
   clearOAuthStateCookie,
+  readAnonSession,
   readOAuthStateCookie,
   redactSecrets,
   verifyBearerTokenConstantTime,
@@ -27,7 +29,7 @@ interface GitHubUserResponse {
 }
 
 function sanitizeReturnTo(raw: string): string {
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || /[\r\n\\]/.test(raw)) {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || /[\u0000-\u001F\u007F\\]/.test(raw)) {
     return DEFAULT_POST_AUTH_PATH;
   }
   return raw;
@@ -154,12 +156,20 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       issuedAt: Date.now(),
     };
 
+    const anon = readAnonSession(req);
+    if (anon) {
+      await claimAnonSession(anon.anonSessionId, sessionPayload.githubUserId).catch(
+        () => {},
+      );
+    }
+
     const safeReturnTo = sanitizeReturnTo(storedState.returnTo);
     const destination = new URL(safeReturnTo, appBaseUrl);
 
     const res = NextResponse.redirect(destination.toString(), { status: 302 });
     writeGitHubSessionCookie(res, sessionPayload);
     clearOAuthStateCookie(res);
+    if (anon) res.cookies.delete(SESSION_COOKIES.ANON_SESSION_COOKIE);
     return res;
   } catch (err) {
     const safeMessage = redactSecrets(

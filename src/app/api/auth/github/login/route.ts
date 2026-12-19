@@ -12,7 +12,7 @@ function sanitizeReturnTo(raw: string | null): string {
   if (
     !trimmed.startsWith("/") ||
     trimmed.startsWith("//") ||
-    /[\r\n\\]/.test(trimmed)
+    /[\u0000-\u001F\u007F\\]/.test(trimmed)
   ) {
     return DEFAULT_POST_AUTH_PATH;
   }

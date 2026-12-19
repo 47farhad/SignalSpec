@@ -1,5 +1,5 @@
 /**
- * SignalSpec — Account-Level Model Credentials (opt-in saved BYOK key + Vertex entitlement)
+ * SignalSpec — Account-Level Model Credentials (opt-in saved BYOK key)
  *
  * `users/{githubUserId}/llmCredentials/default` holds the key ONLY as AES-256-GCM ciphertext
  * (see `encryptApiKeyAtRest`). Plaintext never leaves this module except to the background
@@ -14,7 +14,6 @@ import {
 import {
   deleteDoc,
   readDoc,
-  resumeProjectsForNewModel,
   runDocTransaction,
   TenantIsolationError,
   writeDoc,
@@ -28,7 +27,6 @@ import type {
   LLMCredentialDoc,
   LLMCredentialMetadata,
   SavedLLMProviderId,
-  VertexEntitlementPayload,
 } from "@/types/signalspec";
 
 const MAX_ERROR_LENGTH = 300;
@@ -42,9 +40,6 @@ function userDocPath(githubUserId: string, collection: string, docId: string): s
 
 const credentialPath = (githubUserId: string) =>
   userDocPath(githubUserId, ACCOUNT_COLLECTIONS.LLM_CREDENTIALS, "default");
-
-const vertexEntitlementPath = (githubUserId: string) =>
-  userDocPath(githubUserId, ACCOUNT_COLLECTIONS.ENTITLEMENTS, "vertex");
 
 function toMetadata(doc: LLMCredentialDoc): LLMCredentialMetadata {
   const metadata: LLMCredentialMetadata & { ciphertext?: string } = { ...doc };
@@ -187,45 +182,4 @@ export async function recordLLMCredentialUse(
     }
     tx.set(path, next);
   });
-}
-
-/** Persists the mock-checkout Vertex entitlement against the account (no card data). */
-export async function saveAccountVertexEntitlement(
-  githubUserId: string,
-  entitlement: VertexEntitlementPayload,
-): Promise<void> {
-  const { entitlementId, plan, issuedAt, expiresAt } = entitlement;
-  await writeDoc(vertexEntitlementPath(githubUserId), {
-    entitlementId,
-    plan,
-    issuedAt,
-    expiresAt,
-  });
-  await resumeProjectsForNewModel(githubUserId, "VERTEX_EXPIRED");
-}
-
-/** Returns active account Vertex entitlement and, if expired, its expiration timestamp. */
-export async function getAccountVertexEntitlementState(
-  githubUserId: string,
-  nowMs: number = Date.now(),
-): Promise<{ active: VertexEntitlementPayload | null; expiredAt?: number }> {
-  const doc = await readDoc<VertexEntitlementPayload>(
-    vertexEntitlementPath(githubUserId),
-  );
-  if (!doc || doc.plan !== "vertex_mock") {
-    return { active: null };
-  }
-  if (doc.expiresAt > nowMs) {
-    return { active: doc };
-  }
-  return { active: null, expiredAt: doc.expiresAt };
-}
-
-/** Returns the account's Vertex entitlement when present and unexpired. */
-export async function getAccountVertexEntitlement(
-  githubUserId: string,
-  nowMs: number = Date.now(),
-): Promise<VertexEntitlementPayload | null> {
-  const { active } = await getAccountVertexEntitlementState(githubUserId, nowMs);
-  return active;
 }

@@ -783,22 +783,6 @@ export interface AnonSessionPayload {
   expiresAt: number;
 }
 
-/** Decrypted payload stored inside the AES-256-GCM encrypted mock Vertex AI entitlement cookie. */
-export interface VertexEntitlementPayload {
-  entitlementId: string;
-  plan: "vertex_mock";
-  /** Unix epoch milliseconds when issued. */
-  issuedAt: number;
-  /** Unix epoch milliseconds when the entitlement expires. */
-  expiresAt: number;
-}
-
-/** Response returned by `GET /api/billing/entitlement` and `POST /api/billing/mock-checkout`. */
-export interface VertexEntitlementStatus {
-  vertexEntitled: boolean;
-  expiresAt?: number;
-}
-
 /** Response returned by `GET /api/auth/me`. */
 export interface AuthMeResponse {
   authenticated: boolean;
@@ -1242,14 +1226,6 @@ export interface SaveAccountLLMKeyRequest {
   models?: { fast?: string; deep?: string };
 }
 
-/** `GET /api/billing/entitlement` response; account fields are present only when signed in. */
-export interface AccountVertexEntitlementStatus extends VertexEntitlementStatus {
-  accountVertexEntitled?: boolean;
-  accountExpiresAt?: number;
-  /** Unix epoch ms of the most recent expired account entitlement when not currently active. */
-  expiredAt?: number;
-}
-
 /** Firestore doc `workspaces/{workspaceId}/ingestState/lease`: overlap lock + daily run cap. */
 export interface IngestLeaseDoc {
   holder: string;
@@ -1311,7 +1287,6 @@ export type BackgroundProcessingState =
 /** Normalized error code surfaced in project background status. */
 export type BackgroundErrorCode =
   | "KEY_INVALID"
-  | "VERTEX_EXPIRED"
   | "RATE_LIMITED"
   | "PROVIDER_ERROR";
 
@@ -1338,12 +1313,12 @@ export interface WorkspaceBackgroundStatus {
   /** Percentage completion on a 0–100 scale while `state === "rebuilding"`, or null otherwise. */
   rebuildProgress?: number | null;
   lastError?: BackgroundProcessingError | null;
-  processingMode?: "saved_key" | "vertex" | "none";
+  processingMode?: "saved_key" | "hosted" | "none";
   nextRunAt?: string | null;
   /** ISO-8601 timestamp before which the background tick skips this workspace, or null. */
   nextEligibleAt?: string | null;
   /** Reason the background tick last skipped and backed off this workspace, or null. */
-  skipReason?: "no_model" | "repo_not_indexed" | null;
+  skipReason?: "no_model" | "repo_not_indexed" | "plan_required" | null;
 }
 
 /**
@@ -1422,4 +1397,66 @@ export interface RecordVisitResponse {
   lastVisitAt: string;
   advanced: boolean;
   sinceLastVisit: SinceLastVisitSummary | null;
+}
+
+// ---------------------------------------------------------------------------
+// Billing, credits & onboarding (docs/ONBOARDING_AND_MONETIZATION.md §8.1)
+// ---------------------------------------------------------------------------
+
+export type BillingPlan = "anon" | "free" | "pro";
+export type PlanFeature = "private_repos" | "projects" | "background" | "handoff" | "topup";
+export type HostedAIKind = "analysis" | "spec";
+export type CheckoutKind = "pro" | "topup";
+
+/** `users/{githubUserId}/billing/account`. No card data, ever. */
+export interface BillingAccountDoc {
+  plan: "free" | "pro";
+  /** Specs used in the current period against the plan allowance. */
+  periodCreditsUsed: number;
+  /** Unix ms. Free: start of next UTC month. Pro: end of the paid month (extended lazily). */
+  periodEndsAt: number;
+  /** Purchased top-up specs; consumed after the allowance; never expire. */
+  topUpCredits: number;
+  stripeCustomerId: string | null;
+  stripeSubscriptionId: string | null;
+  updatedAt: string;
+}
+/** `anonUsage/{anonSessionId}` */
+export interface AnonUsageDoc { specsUsed: number; claimedBy: string | null; createdAt: string }
+/** `users/{githubUserId}/checkoutSessions/{stripeSessionId}`: fulfilment idempotency marker. */
+export interface CheckoutFulfillmentDoc { kind: CheckoutKind; fulfilledAt: string }
+
+export interface BillingCredits { allowance: number; used: number; topUp: number; remaining: number }
+/** `GET /api/billing/status` */
+export interface BillingStatus {
+  plan: BillingPlan;
+  signedIn: boolean;
+  credits: BillingCredits;
+  /** Unix ms when the allowance resets; null for anonymous. */
+  periodEndsAt: number | null;
+  stripeConfigured: boolean;
+  /** A Stripe customer exists, so the portal link can be shown. */
+  hasBillingAccount: boolean;
+}
+export interface CreateCheckoutRequest { kind: CheckoutKind; resume?: string }
+export interface CreateCheckoutResponse { url: string }
+export interface ConfirmCheckoutRequest { sessionId: string }
+export interface ConfirmCheckoutResponse { fulfilled: CheckoutKind; status: BillingStatus }
+export interface PortalSessionResponse { url: string }
+/** 402 body for credit / plan gates. */
+export interface PaymentRequiredBody {
+  error: string;
+  code: "CREDITS_EXHAUSTED" | "PRO_REQUIRED";
+  plan?: BillingPlan;
+  feature?: PlanFeature;
+}
+/** `POST /api/try`: exactly one of `rawText` / `fromProjectId`; `fromProjectId` requires `repoUrl`. */
+export interface TryRequest { rawText?: string; repoUrl?: string; fromProjectId?: string }
+export interface TryResponse { projectId: string; repo: ProjectRepoRef | null; pendingCount: number }
+/** `detail` of `OPEN_UPGRADE_EVENT`. `resume` is a safe relative path. */
+export interface UpgradeRequestDetail {
+  variant: "credits" | "feature";
+  feature?: PlanFeature;
+  resume: string;
+  stats?: { issues: number; quotes: number };
 }

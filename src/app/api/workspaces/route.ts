@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { createWorkspace } from "@/lib/db/firestore";
+import { isProActive, proRequiredResponse } from "@/lib/billing/plan";
+import { BILLING } from "@/lib/constants";
+import { createWorkspace, listProjectsForUser } from "@/lib/db/firestore";
 import {
   createAnonSessionPayload,
   InvalidPublicGitHubUrlError,
@@ -90,6 +92,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       canonicalRepoFullName = parsePublicGitHubRepoUrl(
         `https://github.com/${payload.repoFullName}`,
       ).fullName;
+      if (!(await isProActive(ghSession.githubUserId))) {
+        return proRequiredResponse("private_repos");
+      }
     } else {
       // repoSource === "local"
       if (process.env.NODE_ENV === "production") {
@@ -127,6 +132,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     let anonSessionToWrite = null;
 
     if (ghSession) {
+      if (
+        !(await isProActive(ghSession.githubUserId)) &&
+        (await listProjectsForUser(ghSession.githubUserId)).length >= BILLING.FREE_PROJECT_LIMIT
+      ) {
+        return proRequiredResponse("projects");
+      }
       ownerType = "github";
       ownerId = ghSession.githubUserId;
     } else {

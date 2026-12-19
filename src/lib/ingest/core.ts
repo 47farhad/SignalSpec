@@ -7,7 +7,7 @@
  */
 
 import crypto from "node:crypto";
-import { FEEDBACK_RETENTION_DAYS, INGEST_TICK_LIMITS } from "@/lib/constants";
+import { FEEDBACK_RETENTION_DAYS, INDEXER_VERSION, INGEST_TICK_LIMITS } from "@/lib/constants";
 import {
   allocateWorkspaceSequences,
   appendIngestChangeLog,
@@ -44,6 +44,8 @@ import {
   Stage1SignalsOutputSchema,
   Stage2ClustersOutputSchema,
   Stage2IncrementalAssignOutputSchema,
+  Stage2IncrementalAssignOutputSchemaRepoless,
+  Stage2ClustersOutputSchemaRepoless,
 } from "@/lib/llm/prompts";
 import {
   generateStructuredObject,
@@ -53,6 +55,7 @@ import type {
   ClusterContradiction,
   FeedbackItemDoc,
   OpportunityCluster,
+  RepoGraph,
   SignalUnit,
 } from "@/types/signalspec";
 import { computeRankMap, pruneConstraints } from "./constraints";
@@ -69,6 +72,25 @@ import {
   sortByNumericId,
 } from "./helpers";
 import { acquireProcessingLease, releaseProcessingLease } from "./lease";
+
+const EMPTY_REPO_GRAPH: RepoGraph = {
+  repoFullName: "",
+  defaultBranch: "",
+  commitSha: "",
+  indexerVersion: INDEXER_VERSION,
+  tokenCount: 0,
+  canonicalManifest: [],
+  selectedTier1Paths: [],
+  selectedTier2Paths: [],
+  moduleMap: [],
+  dataModelSummary: "No repository connected.",
+  architecturalGuardrails: [],
+  productCapabilityMap: {
+    productSummary: "",
+    currentCapabilities: [],
+    explicitNonCapabilities: [],
+  },
+};
 
 export interface IngestProgressEvent {
   step: string;
@@ -321,7 +343,9 @@ export async function processPendingFeedbackInternal(
     }
 
     const indexedRepoGraphs = collectIndexedRepoGraphs(ctx);
-    if (indexedRepoGraphs.length === 0) {
+    const isRepoLess =
+      indexedRepoGraphs.length === 0 && ctx.workspace.repos.length === 0;
+    if (indexedRepoGraphs.length === 0 && !isRepoLess) {
       return empty("repo_not_indexed");
     }
 
@@ -358,15 +382,21 @@ export async function processPendingFeedbackInternal(
 
     const batchRunId = `batch_${crypto.randomBytes(6).toString("hex")}`;
     const primaryRepoFullName =
-      workspace.repoFullName || indexedRepoGraphs[0].repoFullName;
-    const repoGraph = ctx.repoGraph ?? indexedRepoGraphs[0];
-    const isMultiRepo = workspace.repos.length > 1 || indexedRepoGraphs.length > 1;
-    const normalizeMappedModule = createMappedModuleNormalizer({
-      isMultiRepo,
-      primaryRepoFullName,
-      indexedRepoGraphs,
-      projectRepoNames: workspace.repos.map((r) => r.repoFullName),
-    });
+      workspace.repoFullName || indexedRepoGraphs[0]?.repoFullName || "";
+    const repoGraph = isRepoLess
+      ? EMPTY_REPO_GRAPH
+      : (ctx.repoGraph ?? indexedRepoGraphs[0]);
+    const isMultiRepo =
+      !isRepoLess &&
+      (workspace.repos.length > 1 || indexedRepoGraphs.length > 1);
+    const normalizeMappedModule = isRepoLess
+      ? () => ""
+      : createMappedModuleNormalizer({
+          isMultiRepo,
+          primaryRepoFullName,
+          indexedRepoGraphs,
+          projectRepoNames: workspace.repos.map((r) => r.repoFullName),
+        });
 
     // Drop pure-noise pending items (empty after scrubbing) without calling LLM
     const substantivePending: FeedbackItemDoc[] = [];
@@ -622,7 +652,7 @@ export async function processPendingFeedbackInternal(
         const clustered = await generateStructuredObject({
           ctx: llm,
           tier: "deep",
-          schema: Stage2ClustersOutputSchema,
+          schema: isRepoLess ? Stage2ClustersOutputSchemaRepoless : Stage2ClustersOutputSchema,
           system: clusterPrompt.system,
           prompt: clusterPrompt.prompt,
           temperature: 0,
@@ -725,7 +755,7 @@ export async function processPendingFeedbackInternal(
         const assignedOut = await generateStructuredObject({
           ctx: llm,
           tier: "deep",
-          schema: Stage2IncrementalAssignOutputSchema,
+          schema: isRepoLess ? Stage2IncrementalAssignOutputSchemaRepoless : Stage2IncrementalAssignOutputSchema,
           system: assignPrompt.system,
           prompt: assignPrompt.prompt,
           temperature: 0,

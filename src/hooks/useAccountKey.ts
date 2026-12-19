@@ -2,49 +2,19 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { AccountLLMKeyResponse, LLMCredentialMetadata, SaveAccountLLMKeyRequest } from '@/types/signalspec';
-import { LLM_HEADERS } from '@/lib/constants';
 import { useAuthMe } from '@/components/landing/LandingHeader';
-import { ACCOUNT_CHANGED_EVENT, useVertexEntitlement } from './useVertexEntitlement';
+import { useBillingStatus } from './useBillingStatus';
 
+/** Fired after the saved account key changes so every mounted hook refetches. */
+export const ACCOUNT_CHANGED_EVENT = 'signalspec:account-changed';
 const notifyAccountChanged = () => window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT));
 
-export type ProcessingMode = 'saved_key' | 'vertex' | 'none';
+export type ProcessingMode = 'saved_key' | 'hosted' | 'none';
 
-/** Background priority: a healthy saved key, then an account Vertex entitlement, else items wait. */
-export function deriveProcessingMode(credential: LLMCredentialMetadata | null, vertexAccountEntitled: boolean): ProcessingMode {
-  if (credential && !credential.lastError) return 'saved_key';
-  return vertexAccountEntitled ? 'vertex' : 'none';
-}
-
-export interface InteractiveModelInput {
-  hasSessionKey: boolean;
-  hasPasscode: boolean;
-  credential: LLMCredentialMetadata | null;
-  /** True when the user holds either a cookie or account Vertex entitlement. */
-  vertexEntitled: boolean;
-}
-
-/** True when any Vertex entitlement (cookie or account-backed) is active. */
-export function isVertexEntitled(vertex: { status: string; accountEntitled: boolean }): boolean {
-  return vertex.status === 'entitled' || vertex.accountEntitled;
-}
-
-/** Interactive model check: session key/passcode → healthy saved key → Vertex entitlement (account or cookie). */
-export function hasInteractiveModel(input: InteractiveModelInput): boolean {
-  if (input.hasSessionKey || input.hasPasscode) return true;
-  if (input.credential && !input.credential.lastError) return true;
-  return input.vertexEntitled;
-}
-
-/**
- * Fallback `X-LLM-*` headers when no session key/passcode is set.
- * Sends `X-LLM-Provider: vertex` only when Vertex is the chosen fallback (no healthy saved key),
- * preserving session → saved key → Vertex priority while letting cookie-gated routes succeed.
- */
-export function buildFallbackLLMHeaders(input: InteractiveModelInput): Record<string, string> {
-  if (input.hasSessionKey || input.hasPasscode) return {};
-  if (input.credential && !input.credential.lastError) return {};
-  return input.vertexEntitled ? { [LLM_HEADERS.PROVIDER]: 'vertex' } : {};
+/** Background processing is Pro-only: a healthy saved key first, else hosted SignalSpec AI. */
+export function deriveProcessingMode(credential: LLMCredentialMetadata | null, isPro: boolean): ProcessingMode {
+  if (!isPro) return 'none';
+  return credential && !credential.lastError ? 'saved_key' : 'hosted';
 }
 
 type KeyState = { status: 'loading' | 'signed_out' | 'ready' | 'error'; credential: LLMCredentialMetadata | null };
@@ -115,16 +85,11 @@ export function useAccountKey(enabled = true) {
   return { ...state, signedIn: state.status === 'ready', refresh, save, remove };
 }
 
-/** Saved key + account Vertex entitlement → which model background processing uses. */
-export function useProcessingMode(enabled = true, options?: { vertex?: boolean }) {
+/** Saved key + plan → which model background processing uses. */
+export function useProcessingMode(enabled = true) {
   const key = useAccountKey(enabled);
-  const vertex = useVertexEntitlement(options?.vertex ?? enabled);
-  return {
-    ...key,
-    vertex,
-    vertexEntitled: isVertexEntitled(vertex),
-    mode: deriveProcessingMode(key.credential, vertex.accountEntitled),
-  };
+  const isPro = useBillingStatus(enabled).status?.plan === 'pro';
+  return { ...key, isPro, mode: deriveProcessingMode(key.credential, isPro) };
 }
 
 export type UseProcessingModeResult = ReturnType<typeof useProcessingMode>;

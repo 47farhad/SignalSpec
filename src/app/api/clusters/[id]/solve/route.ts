@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveInteractiveLLMContext } from "@/lib/ingest/helpers";
+import {
+  consumeHostedAI,
+  HostedAIError,
+  hostedAIErrorResponse,
+  type HostedAIGrant,
+} from "@/lib/billing/hostedAI";
 import { SOLVER_VERSION, STAGE_4_LIMITS } from "@/lib/constants";
 import {
   computeClusterFingerprint,
@@ -32,8 +38,6 @@ import {
   ForbiddenConsumerOAuthTokenError,
   generateStructuredObject,
   type LLMExecutionContext,
-  MissingLLMKeyError,
-  VertexPaymentRequiredError,
 } from "@/lib/llm/structuredClient";
 import {
   createOAuthGitHubProvider,
@@ -522,27 +526,30 @@ export async function POST(
     );
   }
 
-  // 3. Pre-flight LLM credentials check
+  // 3. Pre-flight LLM credentials check (after cache check; hosted AI debits 1 spec credit)
   let llmCtx: LLMExecutionContext;
+  let grant: HostedAIGrant | undefined;
   try {
-    ({ ctx: llmCtx } = await resolveInteractiveLLMContext(req, ghSession?.githubUserId));
+    const resolved = await resolveInteractiveLLMContext(req, ghSession?.githubUserId);
+    if (resolved.hosted) {
+      grant = await consumeHostedAI({
+        req,
+        githubUserId: ghSession?.githubUserId,
+        anonSessionId: anonSession?.anonSessionId,
+        kind: "spec",
+      });
+      llmCtx = grant.ctx;
+    } else {
+      llmCtx = resolved.ctx;
+    }
   } catch (err) {
+    if (err instanceof HostedAIError) {
+      return hostedAIErrorResponse(err);
+    }
     if (err instanceof ForbiddenConsumerOAuthTokenError) {
       return NextResponse.json(
         { error: err.message, code: err.code },
         { status: 400 },
-      );
-    }
-    if (err instanceof MissingLLMKeyError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: 401 },
-      );
-    }
-    if (err instanceof VertexPaymentRequiredError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: 402 },
       );
     }
     if (err instanceof DemoRateLimitExceededError) {
@@ -562,6 +569,13 @@ export async function POST(
     );
   }
 
+  const refundCredit = async () => {
+    if (!grant) return;
+    const toRefund = grant;
+    grant = undefined;
+    await toRefund.refund().catch(() => {});
+  };
+
   // 4. Select candidate files per repo & fetch targeted 4–8 raw files into request memory ONLY
   let targetsByRepo: Array<{ repoFullName: string; paths: string[] }>;
   if (isMultiRepo) {
@@ -572,6 +586,7 @@ export async function POST(
       primaryRepoFullName,
     });
     if (selection.unindexedReferencedRepos.length > 0) {
+      await refundCredit();
       return NextResponse.json(
         {
           error: `Index ${selection.unindexedReferencedRepos.join(", ")} first before solving this issue.`,
@@ -619,6 +634,7 @@ export async function POST(
   });
 
   if (targetsWithSource.some((t) => t.source === "oauth") && !ghSession) {
+    await refundCredit();
     return NextResponse.json(
       {
         error:
@@ -670,6 +686,7 @@ export async function POST(
       }
     }
   } catch (err) {
+    await refundCredit();
     if (err instanceof InvalidPublicGitHubUrlError) {
       return attachGitHubSessionCookie(
         NextResponse.json(
@@ -727,211 +744,221 @@ export async function POST(
 
   return createSSEResponse(
     async (emit, signal) => {
-      if (signal.aborted) return;
+      let delivered = false;
+      try {
+        if (signal.aborted) return;
 
-      emit({
-        event: "progress",
-        data: {
-          stage: "stage_4",
-          step: "loaded_raw_files",
-          detail: `Loaded ${rawFiles.length} targeted source file(s) in request memory (never persisted).`,
-          percent: 25,
-        },
-      });
-
-      const solvePrompt = buildStage4SolvePrompt({
-        cluster,
-        clusterSignals,
-        repoGraph,
-        repoGraphs: isMultiRepo ? indexedRepoGraphs : undefined,
-        qualifyPaths: isMultiRepo,
-        rawFiles,
-        rawFilesByRepo: isMultiRepo ? rawFilesByRepo : undefined,
-      });
-
-      emit({
-        event: "progress",
-        data: {
-          stage: "stage_4",
-          step: "generating_solutions",
-          detail: "Synthesizing feasible Solution Options, Decision Gates, and Base Spec...",
-          percent: 50,
-        },
-      });
-
-      const draft = await generateStructuredObject({
-        ctx: llmCtx,
-        tier: "deep",
-        schema: Stage4SolutionSetOutputSchema,
-        system: solvePrompt.system,
-        prompt: solvePrompt.prompt,
-        temperature: 0,
-        stage: "stage_4_solve",
-      });
-
-      if (signal.aborted) return;
-
-      // Deterministic File-Path Verification Gate against Stage 0 canonicalManifest(s)
-      const manifestsByRepo: Record<string, string[]> = {};
-      for (const g of indexedRepoGraphs) {
-        manifestsByRepo[g.repoFullName] = g.canonicalManifest;
-      }
-      const multiRepoVerifyOptions = {
-        manifestsByRepo,
-        primaryRepoFullName,
-        isMultiRepo,
-      };
-      const canonicalManifest = repoGraph.canonicalManifest;
-      const optionVerifications = draft.options.map((opt) =>
-        isMultiRepo
-          ? verifyImpactedPathsAcrossRepos(
-              opt.impactedFiles,
-              multiRepoVerifyOptions,
-            )
-          : verifyImpactedPaths(opt.impactedFiles, canonicalManifest),
-      );
-
-      // Deduplicate invalid paths needing repair across all options (skip 0-candidate unknown repos)
-      const invalidByOriginal = new Map<
-        string,
-        { originalPath: string; candidates: string[] }
-      >();
-      for (const res of optionVerifications) {
-        for (const item of res.invalidPathsNeedingRepair) {
-          if (item.candidates.length === 0) continue;
-          if (!invalidByOriginal.has(item.originalPath)) {
-            invalidByOriginal.set(item.originalPath, {
-              originalPath: item.originalPath,
-              candidates: item.candidates,
-            });
-          }
-        }
-      }
-
-      let verifiedFilesByOption: ImpactedFile[][] = optionVerifications.map(
-        (res) => res.verifiedFiles,
-      );
-
-      if (invalidByOriginal.size > 0 && !signal.aborted) {
-        const invalidList = Array.from(invalidByOriginal.values());
         emit({
           event: "progress",
           data: {
             stage: "stage_4",
-            step: "repairing_paths",
-            detail: `Running 1-shot path repair for ${invalidList.length} unverified file path(s)...`,
-            percent: 75,
+            step: "loaded_raw_files",
+            detail: `Loaded ${rawFiles.length} targeted source file(s) in request memory (never persisted).`,
+            percent: 25,
           },
         });
 
-        const repairPrompt = buildStage4PathRepairPrompt(invalidList);
-        const repairOutput = await generateStructuredObject({
-          ctx: llmCtx,
-          tier: "fast",
-          schema: Stage4PathRepairOutputSchema,
-          system: repairPrompt.system,
-          prompt: repairPrompt.prompt,
-          temperature: 0.0,
-          stage: "stage_4_path_repair",
+        const solvePrompt = buildStage4SolvePrompt({
+          cluster,
+          clusterSignals,
+          repoGraph,
+          repoGraphs: isMultiRepo ? indexedRepoGraphs : undefined,
+          qualifyPaths: isMultiRepo,
+          rawFiles,
+          rawFilesByRepo: isMultiRepo ? rawFilesByRepo : undefined,
         });
 
-        const repairMap: Record<string, string> = {};
-        for (const entry of repairOutput.repairs) {
-          if (entry.repairedPath && entry.repairedPath.trim().length > 0) {
-            repairMap[entry.originalPath] = entry.repairedPath.trim();
+        emit({
+          event: "progress",
+          data: {
+            stage: "stage_4",
+            step: "generating_solutions",
+            detail: "Synthesizing feasible Solution Options, Decision Gates, and Base Spec...",
+            percent: 50,
+          },
+        });
+
+        const draft = await generateStructuredObject({
+          ctx: llmCtx,
+          tier: "deep",
+          schema: Stage4SolutionSetOutputSchema,
+          system: solvePrompt.system,
+          prompt: solvePrompt.prompt,
+          temperature: 0,
+          stage: "stage_4_solve",
+        });
+
+        if (signal.aborted) return;
+
+        // Deterministic File-Path Verification Gate against Stage 0 canonicalManifest(s)
+        const manifestsByRepo: Record<string, string[]> = {};
+        for (const g of indexedRepoGraphs) {
+          manifestsByRepo[g.repoFullName] = g.canonicalManifest;
+        }
+        const multiRepoVerifyOptions = {
+          manifestsByRepo,
+          primaryRepoFullName,
+          isMultiRepo,
+        };
+        const canonicalManifest = repoGraph.canonicalManifest;
+        const optionVerifications = draft.options.map((opt) =>
+          isMultiRepo
+            ? verifyImpactedPathsAcrossRepos(
+                opt.impactedFiles,
+                multiRepoVerifyOptions,
+              )
+            : verifyImpactedPaths(opt.impactedFiles, canonicalManifest),
+        );
+
+        // Deduplicate invalid paths needing repair across all options (skip 0-candidate unknown repos)
+        const invalidByOriginal = new Map<
+          string,
+          { originalPath: string; candidates: string[] }
+        >();
+        for (const res of optionVerifications) {
+          for (const item of res.invalidPathsNeedingRepair) {
+            if (item.candidates.length === 0) continue;
+            if (!invalidByOriginal.has(item.originalPath)) {
+              invalidByOriginal.set(item.originalPath, {
+                originalPath: item.originalPath,
+                candidates: item.candidates,
+              });
+            }
           }
         }
 
-        verifiedFilesByOption = verifiedFilesByOption.map((files) =>
-          isMultiRepo
-            ? applyPathRepairsAcrossRepos(
-                files,
-                multiRepoVerifyOptions,
-                repairMap,
-              )
-            : applyPathRepairs(files, canonicalManifest, repairMap),
+        let verifiedFilesByOption: ImpactedFile[][] = optionVerifications.map(
+          (res) => res.verifiedFiles,
         );
-      }
 
-      if (signal.aborted) return;
-
-      // Deterministic Verified Effort (E1) computed from verified impactedFiles
-      const finalOptions: SolutionOption[] = draft.options.map((opt, idx) => {
-        const impactedFiles = verifiedFilesByOption[idx];
-        const verifiedEffort = computeVerifiedEffort({
-          impactedFiles,
-          requiresMigration: opt.requiresMigration,
-          touchesAuthOrBilling: opt.touchesAuthOrBilling,
-        });
-
-        return {
-          tier: opt.tier,
-          archetype: opt.archetype,
-          title: opt.title,
-          tagline: opt.tagline,
-          approachSummary: opt.approachSummary,
-          architectureNotes: opt.architectureNotes,
-          impactedFiles,
-          requiresMigration: opt.requiresMigration,
-          touchesAuthOrBilling: opt.touchesAuthOrBilling,
-          resolvedSignalIds: opt.resolvedSignalIds,
-          deferredSignalIds: opt.deferredSignalIds,
-          contradictionResolution: opt.contradictionResolution,
-          tradeoffs: opt.tradeoffs,
-          verifiedEffort,
-        };
-      });
-
-      // Persist ONLY structured solution metadata & spec scaffold (NEVER raw source files!)
-      const solutionSetDoc: SolutionSetDoc = {
-        clusterId,
-        clusterFingerprint,
-        repoSnapshotPath,
-        options: finalOptions,
-        decisionGates: draft.decisionGates,
-        baseSpecDraft: draft.baseSpecDraft,
-        createdAt: new Date().toISOString(),
-      };
-
-      try {
-        await saveSolutionSet(workspaceId, solutionSetDoc);
-      } catch (err) {
-        if (err instanceof WorkspaceNotFoundError) {
+        if (invalidByOriginal.size > 0 && !signal.aborted) {
+          const invalidList = Array.from(invalidByOriginal.values());
           emit({
-            event: "error",
+            event: "progress",
             data: {
-              code: "PROJECT_DELETED",
-              message: "This project was deleted while generating solutions.",
-              retryable: false,
+              stage: "stage_4",
+              step: "repairing_paths",
+              detail: `Running 1-shot path repair for ${invalidList.length} unverified file path(s)...`,
+              percent: 75,
             },
           });
-          return;
+
+          const repairPrompt = buildStage4PathRepairPrompt(invalidList);
+          const repairOutput = await generateStructuredObject({
+            ctx: llmCtx,
+            tier: "fast",
+            schema: Stage4PathRepairOutputSchema,
+            system: repairPrompt.system,
+            prompt: repairPrompt.prompt,
+            temperature: 0.0,
+            stage: "stage_4_path_repair",
+          });
+
+          const repairMap: Record<string, string> = {};
+          for (const entry of repairOutput.repairs) {
+            if (entry.repairedPath && entry.repairedPath.trim().length > 0) {
+              repairMap[entry.originalPath] = entry.repairedPath.trim();
+            }
+          }
+
+          verifiedFilesByOption = verifiedFilesByOption.map((files) =>
+            isMultiRepo
+              ? applyPathRepairsAcrossRepos(
+                  files,
+                  multiRepoVerifyOptions,
+                  repairMap,
+                )
+              : applyPathRepairs(files, canonicalManifest, repairMap),
+          );
         }
-        throw err;
-      }
 
-      emit({
-        event: "stage_complete",
-        data: {
-          stage: "stage_4",
-          cacheHit: false,
-          payload: solutionSetDoc,
-        },
-      });
+        if (signal.aborted) return;
 
-      emit({
-        event: "complete",
-        data: {
-          workspaceId,
-          summary: {
-            clusterId,
-            clusterFingerprint,
+        // Deterministic Verified Effort (E1) computed from verified impactedFiles
+        const finalOptions: SolutionOption[] = draft.options.map((opt, idx) => {
+          const impactedFiles = verifiedFilesByOption[idx];
+          const verifiedEffort = computeVerifiedEffort({
+            impactedFiles,
+            requiresMigration: opt.requiresMigration,
+            touchesAuthOrBilling: opt.touchesAuthOrBilling,
+          });
+
+          return {
+            tier: opt.tier,
+            archetype: opt.archetype,
+            title: opt.title,
+            tagline: opt.tagline,
+            approachSummary: opt.approachSummary,
+            architectureNotes: opt.architectureNotes,
+            impactedFiles,
+            requiresMigration: opt.requiresMigration,
+            touchesAuthOrBilling: opt.touchesAuthOrBilling,
+            resolvedSignalIds: opt.resolvedSignalIds,
+            deferredSignalIds: opt.deferredSignalIds,
+            contradictionResolution: opt.contradictionResolution,
+            tradeoffs: opt.tradeoffs,
+            verifiedEffort,
+          };
+        });
+
+        // Persist ONLY structured solution metadata & spec scaffold (NEVER raw source files!)
+        const solutionSetDoc: SolutionSetDoc = {
+          clusterId,
+          clusterFingerprint,
+          repoSnapshotPath,
+          options: finalOptions,
+          decisionGates: draft.decisionGates,
+          baseSpecDraft: draft.baseSpecDraft,
+          createdAt: new Date().toISOString(),
+        };
+
+        try {
+          await saveSolutionSet(workspaceId, solutionSetDoc);
+        } catch (err) {
+          if (err instanceof WorkspaceNotFoundError) {
+            emit({
+              event: "error",
+              data: {
+                code: "PROJECT_DELETED",
+                message: "This project was deleted while generating solutions.",
+                retryable: false,
+              },
+            });
+            return;
+          }
+          throw err;
+        }
+        // Persisted specs are served free from cache, so the credit is spent from here on.
+        delivered = true;
+
+        if (signal.aborted) return;
+        emit({
+          event: "stage_complete",
+          data: {
+            stage: "stage_4",
             cacheHit: false,
-            optionCount: finalOptions.length,
-            decisionGateCount: solutionSetDoc.decisionGates.length,
+            payload: solutionSetDoc,
           },
-        },
-      });
+        });
+
+        emit({
+          event: "complete",
+          data: {
+            workspaceId,
+            summary: {
+              clusterId,
+              clusterFingerprint,
+              cacheHit: false,
+              optionCount: finalOptions.length,
+              decisionGateCount: solutionSetDoc.decisionGates.length,
+            },
+          },
+        });
+      } finally {
+        if (!delivered) {
+          await refundCredit();
+        }
+      }
     },
     extraHeaders,
     { requestSignal: req.signal },

@@ -5,10 +5,10 @@ import { LoaderCircle } from 'lucide-react';
 import type { LLMCredentialMetadata, WorkspaceBackgroundStatus } from '@/types/signalspec';
 import { BACKGROUND_PROCESS_INTERVAL_MIN, DEFAULT_PROVIDER_MODELS } from '@/lib/constants';
 import type { ProcessingMode } from '@/hooks/useAccountKey';
-import { Button, cn } from '@/components/ui';
+import { Badge, Button, cn } from '@/components/ui';
 
 type Tone = 'success' | 'info' | 'warning' | 'danger' | 'muted';
-type Fix = 'setup' | 'replace_key' | 'renew_vertex' | 'process' | null;
+type Fix = 'watch' | 'replace_key' | 'process' | null;
 
 export interface BackgroundView {
   phrase: string;
@@ -60,7 +60,7 @@ export const savedKeyLabel = (credential: LLMCredentialMetadata) =>
   `${DEFAULT_PROVIDER_MODELS[credential.provider].label} …${credential.keyLast4}`;
 
 export function sourceLine(mode: ProcessingMode, credential: LLMCredentialMetadata | null): string {
-  if (mode === 'vertex') return 'On · via Vertex AI';
+  if (mode === 'hosted') return `On · every ${BACKGROUND_PROCESS_INTERVAL_MIN} min via SignalSpec AI`;
   return credential ? `On · via your saved ${DEFAULT_PROVIDER_MODELS[credential.provider].label} key …${credential.keyLast4}` : 'On · via your saved key';
 }
 
@@ -89,17 +89,14 @@ export function describeBackground(
   const waiting = plural(pendingCount, 'item');
 
   if (state === 'paused') {
-    const expired = lastError?.code === 'VERTEX_EXPIRED';
     const when = lastError?.at ? formatClock(lastError.at) : null;
     return {
       phrase: 'Processing paused',
       tone: 'danger',
       dot: true,
       spinner: false,
-      detail: expired
-        ? `Vertex AI access expired${when ? ` on ${when}` : ''}. ${waiting} waiting.`
-        : `Your saved ${credential ? `${DEFAULT_PROVIDER_MODELS[credential.provider].label} ` : ''}key was rejected${when ? ` on ${when}` : ''}. ${waiting} waiting.`,
-      fix: expired ? 'renew_vertex' : 'replace_key',
+      detail: `Your saved ${credential ? `${DEFAULT_PROVIDER_MODELS[credential.provider].label} ` : ''}key was rejected${when ? ` on ${when}` : ''}. ${waiting} waiting.`,
+      fix: 'replace_key',
     };
   }
   if (activity === 'rebuild' || state === 'rebuilding') {
@@ -139,8 +136,8 @@ export function describeBackground(
       tone: pendingCount > 0 ? 'warning' : 'muted',
       dot: pendingCount > 0,
       spinner: false,
-      detail: 'Background processing is off. Save a key or unlock Vertex AI to process new feedback automatically.',
-      fix: 'setup',
+      detail: `Not watching. Pro re-checks new feedback every ${BACKGROUND_PROCESS_INTERVAL_MIN} min.`,
+      fix: 'watch',
     };
   }
   if (pendingCount > 0) {
@@ -215,11 +212,13 @@ export interface BackgroundStatusProps {
   demo?: boolean;
   activity?: 'process' | 'rebuild' | null;
   percent?: number | null;
-  /** A model is available for an interactive run (saved key, Vertex or a session key). */
+  /** A model is available for an interactive run. */
   canProcess: boolean;
   onProcessNow: () => void;
-  /** Opens the key dialog (setup, replace and renew all go there; renew passes `'vertex'`). */
-  onSetUp: (initialProvider?: 'vertex') => void;
+  /** Opens the key dialog (replace or manage the saved key). */
+  onSetUp: () => void;
+  /** Not Pro: the "Watch my feedback" action (opens the upgrade modal). */
+  onWatch: () => void;
   /** `inline` is the one-line variant inside the feedback panel. */
   variant?: 'header' | 'inline';
   /** Live progress rail shown inside the popover while a run is active. */
@@ -240,6 +239,7 @@ export function BackgroundStatus({
   canProcess,
   onProcessNow,
   onSetUp,
+  onWatch,
   variant = 'header',
   children,
 }: BackgroundStatusProps) {
@@ -260,9 +260,9 @@ export function BackgroundStatus({
         <span className="text-fg-subtle">
           {demo
             ? DEMO_DETAIL
-            : view.fix === 'setup' || view.fix === 'replace_key' || view.fix === 'renew_vertex'
+            : view.fix === 'watch' || view.fix === 'replace_key'
               ? view.detail
-              : `· processed automatically every ${BACKGROUND_PROCESS_INTERVAL_MIN} min via ${mode === 'vertex' ? 'Vertex AI' : credential ? savedKeyLabel(credential) : 'your saved key'}`}
+              : `· processed automatically every ${BACKGROUND_PROCESS_INTERVAL_MIN} min via ${mode === 'hosted' ? 'SignalSpec AI' : credential ? savedKeyLabel(credential) : 'your saved key'}`}
         </span>
       </p>
     );
@@ -281,9 +281,7 @@ export function BackgroundStatus({
     ? `${formatClock(background.lastProcessedAt)} · ${plural(background.lastProcessedCount, 'item')}`
     : 'Not yet';
   const nextLine = nextIso ? `~${formatClock(nextIso)}` : `Within ${BACKGROUND_PROCESS_INTERVAL_MIN} min`;
-  const healthy = !demo && mode !== 'none' && base.fix !== 'replace_key' && base.fix !== 'renew_vertex';
-  const needsFix = base.fix === 'setup' || base.fix === 'replace_key' || base.fix === 'renew_vertex';
-  const fixLabel = base.fix === 'replace_key' ? 'Replace key' : base.fix === 'renew_vertex' ? 'Renew Vertex AI' : 'Set up';
+  const healthy = !demo && mode !== 'none' && base.fix !== 'replace_key';
 
   return (
     <details ref={detailsRef} className="sm:relative" onKeyDown={onKeyDown}>
@@ -328,13 +326,14 @@ export function BackgroundStatus({
 
         {!demo && (
           <div className="flex items-center justify-between gap-2">
-            {needsFix ? (
-              <Button size="sm" variant="primary" onClick={() => onSetUp(base.fix === 'renew_vertex' ? 'vertex' : undefined)}>
-                {fixLabel}
+            {base.fix === 'watch' ? (
+              <Button size="sm" variant="primary" onClick={onWatch}>
+                Watch my feedback
+                <Badge tone="info">Pro</Badge>
               </Button>
             ) : (
-              <Button size="sm" variant="ghost" onClick={() => onSetUp()}>
-                Manage key
+              <Button size="sm" variant={base.fix === 'replace_key' ? 'primary' : 'ghost'} onClick={onSetUp}>
+                {base.fix === 'replace_key' ? 'Replace key' : 'Manage key'}
               </Button>
             )}
             {canProcess && (

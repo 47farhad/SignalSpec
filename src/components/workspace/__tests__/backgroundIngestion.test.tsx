@@ -25,7 +25,7 @@ const credential: LLMCredentialMetadata = {
 
 interface Harness {
   credential: LLMCredentialMetadata | null;
-  vertexEntitled?: boolean;
+  plan?: 'free' | 'pro';
   workspace: HydratedWorkspacePayload;
   runResponse: () => Response;
   rebuildResponse: () => Response;
@@ -71,10 +71,15 @@ beforeEach(() => {
         headers: init?.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers) ? init.headers : undefined,
       });
       if (url === '/api/account/llm-key') return Response.json({ credential: h.credential });
-      if (url === '/api/billing/entitlement') {
-        return Response.json(
-          h.vertexEntitled ? { vertexEntitled: true, accountVertexEntitled: true, expiresAt: Date.UTC(2027, 0, 17) } : { vertexEntitled: false },
-        );
+      if (url === '/api/billing/status') {
+        return Response.json({
+          plan: h.plan ?? 'free',
+          signedIn: true,
+          credits: { allowance: 5, used: 0, topUp: 0, remaining: 5 },
+          periodEndsAt: null,
+          stripeConfigured: true,
+          hasBillingAccount: false,
+        });
       }
       if (url === `/api/workspaces/${PROJECT}`) return Response.json(h.workspace);
       if (url === `/api/projects/${PROJECT}/feedback`) return Response.json({ added: 1, duplicates: 0, pendingCount: 13 }, { status: 201 });
@@ -198,6 +203,7 @@ describe('header status and feedback panel', () => {
 
   it('with a saved key, "Add to project" promises processing within 15 min', async () => {
     h.credential = credential;
+    h.plan = 'pro';
     const user = userEvent.setup();
     await mountShell();
     await screen.findByLabelText(/Background processing: 12 queued/);
@@ -209,6 +215,7 @@ describe('header status and feedback panel', () => {
 
   it('"Process now" runs the interactive stream with the new text and refreshes the project', async () => {
     h.credential = credential;
+    h.plan = 'pro';
     const user = userEvent.setup();
     await mountShell();
     await screen.findByLabelText(/Background processing: 12 queued/);
@@ -225,6 +232,7 @@ describe('header status and feedback panel', () => {
 
   it('a 409 from another run in progress becomes a calm notice and a status refresh, not a failure', async () => {
     h.credential = credential;
+    h.plan = 'pro';
     h.runResponse = () => Response.json({ error: 'This project is already being processed.', code: 'PROCESSING_IN_PROGRESS' }, { status: 409 });
     const user = userEvent.setup();
     await mountShell();
@@ -238,6 +246,7 @@ describe('header status and feedback panel', () => {
 
   it('rebuilds only after confirmation and reports the result', async () => {
     h.credential = credential;
+    h.plan = 'pro';
     const run = h.workspace.latestRun!;
     h.rebuildResponse = () => sse(['stage_complete', { stage: 'rebuild', cacheHit: false, payload: run }], ['complete', { workspaceId: PROJECT, summary: {} }]);
     const user = userEvent.setup();
@@ -268,23 +277,12 @@ describe('header status and feedback panel', () => {
     expect(within(panel).getByRole('button', { name: 'Add to project' })).toBeDisabled();
   });
 
-  it('with Vertex entitlement alone, Process now runs and sends X-LLM-Provider: vertex', async () => {
-    h.vertexEntitled = true;
-    const user = userEvent.setup();
-    await mountShell();
-    await screen.findByLabelText(/Background processing: 12 queued/);
-    const panel = await openFeedbackPanel(user);
-    await user.click(within(panel).getByRole('button', { name: 'Process now' }));
-
-    await waitFor(() => expect(posts('/api/signals/run')).toHaveLength(1));
-    expect(posts('/api/signals/run')[0].headers?.['X-LLM-Provider']).toBe('vertex');
-  });
-
   it('syncs local processing state and unseen-bar visibility to ProjectsContext', async () => {
     const setProjectProcessing = vi.fn();
     const setProjectUnseen = vi.fn();
     let resolveRun!: (res: Response) => void;
     h.credential = credential;
+    h.plan = 'pro';
     h.workspace = liveProject({
       sinceLastVisit: { since: '2026-12-15T14:02:00.000Z', newSignals: 2, newIssueIds: [], movedIssues: [], grownIssues: [] },
     });
@@ -318,28 +316,5 @@ describe('header status and feedback panel', () => {
 
     resolveRun(sse(['complete', { workspaceId: PROJECT, summary: { totalSignals: 1, clusterCount: 1 } }]));
     await waitFor(() => expect(setProjectProcessing).toHaveBeenLastCalledWith(PROJECT, false));
-  });
-
-  it('clicking "Renew Vertex AI" requests the key dialog on the Vertex tab', async () => {
-    h.workspace = liveProject({
-      background: {
-        state: 'paused',
-        pendingCount: 12,
-        lastProcessedAt: '2026-12-18T09:00:00.000Z',
-        lastProcessedCount: 38,
-        failedItemCount: 0,
-        lastError: { code: 'VERTEX_EXPIRED', message: 'expired', at: '2026-12-18T10:00:00.000Z' },
-      },
-    });
-    const events: unknown[] = [];
-    const listener = (e: Event) => events.push((e as CustomEvent).detail);
-    window.addEventListener('signalspec:open-byok', listener);
-    try {
-      await mountShell();
-      fireEvent.click(screen.getByRole('button', { name: 'Renew Vertex AI' }));
-      expect(events).toEqual([{ provider: 'vertex' }]);
-    } finally {
-      window.removeEventListener('signalspec:open-byok', listener);
-    }
   });
 });

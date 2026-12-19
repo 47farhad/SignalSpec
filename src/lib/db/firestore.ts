@@ -45,6 +45,10 @@ import {
   recordSplitConstraint,
 } from "@/lib/ingest/constraints";
 import type {
+  RateLimitDoc,
+} from "@/types/signalspec";
+export type { RateLimitDoc };
+import type {
   CapabilityRelation,
   ClusterConstraintsDoc,
   CompiledSpecDoc,
@@ -61,7 +65,6 @@ import type {
   ProjectListItem,
   ProjectRepoRef,
   ProjectVisitDoc,
-  RateLimitDoc,
   RecordVisitResponse,
   RepoGraph,
   RepoSnapshotDoc,
@@ -1066,6 +1069,83 @@ export async function createProject(
 }
 
 /**
+ * Claims all unexpired anonymous workspaces belonging to `anonSessionId` for
+ * `githubUserId`. Equality-only filters avoid composite Firestore indexes.
+ * The Free project limit is intentionally not enforced on claims.
+ */
+export async function claimAnonWorkspaces(
+  anonSessionId: string,
+  githubUserId: string,
+  nowMs: number = Date.now(),
+): Promise<string[]> {
+  let candidates: Array<{ id: string; data: WorkspaceDoc }>;
+
+  if (shouldUseMemoryStore()) {
+    const all = await listSubcollectionDocs<WorkspaceDoc>(
+      FIRESTORE_COLLECTIONS.WORKSPACES,
+    );
+    candidates = all.filter(
+      (entry) =>
+        entry.data.ownerType === "anon" && entry.data.ownerId === anonSessionId,
+    );
+  } else {
+    const snap = await getFirestoreClient()
+      .collection(FIRESTORE_COLLECTIONS.WORKSPACES)
+      .where("ownerType", "==", "anon")
+      .where("ownerId", "==", anonSessionId)
+      .get();
+    candidates = snap.docs.map((d) => ({
+      id: d.id,
+      data: d.data() as WorkspaceDoc,
+    }));
+  }
+
+  const nowIso = new Date(nowMs).toISOString();
+  const claimedIds: string[] = [];
+
+  for (const entry of candidates) {
+    if (entry.data.expiresAt) {
+      const expiresMs = Date.parse(entry.data.expiresAt);
+      if (Number.isFinite(expiresMs) && expiresMs <= nowMs) {
+        continue;
+      }
+    }
+
+    const docPath = `${FIRESTORE_COLLECTIONS.WORKSPACES}/${entry.id}`;
+    const claimed = await runDocTransaction(async (tx) => {
+      const current = await tx.get<WorkspaceDoc>(docPath);
+      if (
+        !current ||
+        current.ownerType !== "anon" ||
+        current.ownerId !== anonSessionId
+      ) {
+        return false;
+      }
+      if (current.expiresAt) {
+        const expiresMs = Date.parse(current.expiresAt);
+        if (Number.isFinite(expiresMs) && expiresMs <= nowMs) {
+          return false;
+        }
+      }
+      tx.set(docPath, {
+        ...current,
+        ownerType: "github",
+        ownerId: githubUserId,
+        expiresAt: null,
+        updatedAt: nowIso,
+      });
+      return true;
+    });
+
+    if (claimed) {
+      claimedIds.push(entry.id);
+    }
+  }
+
+  return claimedIds;
+}
+
+/**
  * Lists all `ownerType === "github"` projects owned by `githubUserId`,
  * using equality-only Firestore filters (no composite index required).
  */
@@ -1858,7 +1938,7 @@ export async function applyWorkspaceOverrides(
 // Fallback Gemini Key Rate Limiting (3/IP/hr + 25/global/day)
 // ============================================================================
 
-function hashIpAddress(ipAddress: string): string {
+export function hashIpAddress(ipAddress: string): string {
   const normalized = (ipAddress || "unknown").trim().toLowerCase();
   return crypto
     .createHash("sha256")
@@ -1867,7 +1947,7 @@ function hashIpAddress(ipAddress: string): string {
     .slice(0, 24);
 }
 
-function evaluateBucket(
+export function evaluateBucket(
   doc: RateLimitDoc | null,
   nowMs: number,
   windowMs: number,
@@ -2548,12 +2628,12 @@ export async function updateWorkspaceBackground(
 }
 
 /**
- * A newly available background model (saved key or Vertex entitlement) makes the owner's projects
+ * A newly available background model (saved key or Pro plan) makes the owner's projects
  * processable again: un-pause those paused for `pausedCode` and clear the tick's "no model" backoff.
  */
 export async function resumeProjectsForNewModel(
   githubUserId: string,
-  pausedCode: "KEY_INVALID" | "VERTEX_EXPIRED",
+  pausedCode: "KEY_INVALID",
 ): Promise<void> {
   const projects = await listProjectsForUser(githubUserId);
   await Promise.all(
@@ -2562,7 +2642,7 @@ export async function resumeProjectsForNewModel(
       if (bg?.state === "paused" && bg.lastError?.code === pausedCode) {
         return updateWorkspaceBackground(p.id, { state: "idle", lastError: null, retryAt: null, nextEligibleAt: null, skipReason: null });
       }
-      if (bg?.skipReason === "no_model") {
+      if (bg?.skipReason === "no_model" || bg?.skipReason === "plan_required") {
         return updateWorkspaceBackground(p.id, { nextEligibleAt: null, skipReason: null });
       }
       return undefined;

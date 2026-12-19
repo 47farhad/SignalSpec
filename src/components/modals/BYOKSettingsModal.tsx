@@ -7,11 +7,9 @@ import { DEFAULT_PROVIDER_MODELS } from '@/lib/constants';
 import { Button, Input, ModalShell, SegmentedControl } from '@/components/ui';
 import { useAccountKey } from '@/hooks/useAccountKey';
 import { useBYOKKeys, validateBYOKKey } from '@/hooks/useBYOKKeys';
-import { useVertexEntitlement } from '@/hooks/useVertexEntitlement';
-import { MockCheckoutPanel } from './MockCheckoutPanel';
 import { SavedKeyCard } from './SavedKeyCard';
 
-const PROVIDER_ORDER: readonly LLMProviderId[] = ['anthropic', 'google', 'openai', 'vertex'];
+const PROVIDER_ORDER: readonly LLMProviderId[] = ['anthropic', 'google', 'openai'];
 type KeepChoice = 'session' | 'account';
 
 const KEY_PLACEHOLDERS: Partial<Record<LLMProviderId, string>> = {
@@ -40,7 +38,6 @@ function BYOKSettingsForm({ onClose, initialProvider }: { onClose: () => void; i
   const [passcode, setPasscode] = useState(settings?.demoPasscode ?? '');
   const [reveal, setReveal] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const entitlement = useVertexEntitlement();
   const account = useAccountKey();
   const [keep, setKeep] = useState<KeepChoice>('session');
   const [busy, setBusy] = useState(false);
@@ -49,14 +46,11 @@ function BYOKSettingsForm({ onClose, initialProvider }: { onClose: () => void; i
   // Advanced settings start open when any of them already has a value; never re-forced after the user toggles.
   const [advancedOpen] = useState(() => Boolean(settings?.modelFast || settings?.modelDeep || settings?.demoPasscode));
 
-  const isVertex = provider === 'vertex';
   const models = DEFAULT_PROVIDER_MODELS[provider];
   const keyError = validateBYOKKey(apiKey);
-  const toAccount = keep === 'account' && account.signedIn && !isVertex;
+  const toAccount = keep === 'account' && account.signedIn && provider !== 'vertex';
   const saved = account.credential;
-  const canSave = isVertex
-    ? entitlement.status === 'entitled'
-    : !keyError && !busy && (apiKey.trim().length > 0 || (!toAccount && passcode.trim().length > 0));
+  const canSave = !keyError && !busy && (apiKey.trim().length > 0 || (!toAccount && passcode.trim().length > 0));
 
   function changeProvider(next: LLMProviderId) {
     setProvider(next);
@@ -108,19 +102,15 @@ function BYOKSettingsForm({ onClose, initialProvider }: { onClose: () => void; i
       description="Powers indexing, extraction, solving and background processing."
       footer={
         <>
-          {!isVertex && (
-            <Button variant="danger" size="sm" className="mr-auto" onClick={onClear} disabled={!settings}>
-              Clear Session Key
-            </Button>
-          )}
+          <Button variant="danger" size="sm" className="mr-auto" onClick={onClear} disabled={!settings}>
+            Clear Session Key
+          </Button>
           <Button variant="ghost" size="sm" onClick={onClose}>
             Cancel
           </Button>
-          {!isVertex && (
-            <Button type="submit" form="byok-settings-form" variant="primary" size="sm" disabled={!canSave}>
-              {toAccount ? 'Save to account' : 'Save to session'}
-            </Button>
-          )}
+          <Button type="submit" form="byok-settings-form" variant="primary" size="sm" disabled={!canSave}>
+            {toAccount ? 'Save to account' : 'Save to session'}
+          </Button>
         </>
       }
     >
@@ -141,10 +131,9 @@ function BYOKSettingsForm({ onClose, initialProvider }: { onClose: () => void; i
           </p>
         </fieldset>
 
-        {!isVertex && saved && (
+        {saved && (
           <SavedKeyCard
             credential={saved}
-            vertexEntitled={entitlement.accountEntitled}
             onReplace={replaceSaved}
             onDelete={async () => {
               const result = await account.remove();
@@ -160,56 +149,52 @@ function BYOKSettingsForm({ onClose, initialProvider }: { onClose: () => void; i
           </p>
         )}
 
-        {isVertex ? (
-          <MockCheckoutPanel entitlement={entitlement} signedIn={account.signedIn} savedKeyProvider={saved?.provider} />
-        ) : (
-          <div className="flex flex-col gap-2">
-            <label htmlFor="byok-api-key" className={labelClass}>
-              API key
-            </label>
-            <div className="relative">
-              <Input
-                id="byok-api-key"
-                ref={keyInputRef}
-                data-autofocus
-                mono
-                type={reveal ? 'text' : 'password'}
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={KEY_PLACEHOLDERS[provider]}
-                value={apiKey}
-                invalid={Boolean(shownError)}
-                aria-describedby="byok-key-feedback"
-                onChange={(event) => {
-                  setApiKey(event.target.value);
-                  setSubmitError(null);
-                }}
-                className="pr-9"
-              />
-              <button
-                type="button"
-                onClick={() => setReveal((v) => !v)}
-                aria-label={reveal ? 'Hide key' : 'Show key'}
-                className="focus-ring absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-md text-fg-subtle hover:text-fg"
-              >
-                {reveal ? <EyeOff className="size-3.5" aria-hidden="true" /> : <Eye className="size-3.5" aria-hidden="true" />}
-              </button>
-            </div>
-            <p id="byok-key-feedback" role={shownError ? 'alert' : undefined} className="min-h-4 text-meta text-danger">
-              {shownError}
-            </p>
-            {account.status === 'signed_out' && (
-              <p className="text-meta text-fg-subtle">
-                <a href={loginHref} className="focus-ring rounded text-info underline-offset-2 hover:underline">
-                  Sign in
-                </a>{' '}
-                to save a key for background processing.
-              </p>
-            )}
+        <div className="flex flex-col gap-2">
+          <label htmlFor="byok-api-key" className={labelClass}>
+            API key
+          </label>
+          <div className="relative">
+            <Input
+              id="byok-api-key"
+              ref={keyInputRef}
+              data-autofocus
+              mono
+              type={reveal ? 'text' : 'password'}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={KEY_PLACEHOLDERS[provider]}
+              value={apiKey}
+              invalid={Boolean(shownError)}
+              aria-describedby="byok-key-feedback"
+              onChange={(event) => {
+                setApiKey(event.target.value);
+                setSubmitError(null);
+              }}
+              className="pr-9"
+            />
+            <button
+              type="button"
+              onClick={() => setReveal((v) => !v)}
+              aria-label={reveal ? 'Hide key' : 'Show key'}
+              className="focus-ring absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-md text-fg-subtle hover:text-fg"
+            >
+              {reveal ? <EyeOff className="size-3.5" aria-hidden="true" /> : <Eye className="size-3.5" aria-hidden="true" />}
+            </button>
           </div>
-        )}
+          <p id="byok-key-feedback" role={shownError ? 'alert' : undefined} className="min-h-4 text-meta text-danger">
+            {shownError}
+          </p>
+          {account.status === 'signed_out' && (
+            <p className="text-meta text-fg-subtle">
+              <a href={loginHref} className="focus-ring rounded text-info underline-offset-2 hover:underline">
+                Sign in
+              </a>{' '}
+              to save a key for background processing.
+            </p>
+          )}
+        </div>
 
-        {!isVertex && account.signedIn && (
+        {account.signedIn && (
           <fieldset className="flex flex-col gap-2">
             <legend className={`mb-1 ${labelClass}`}>Keep this key</legend>
             {(
@@ -245,7 +230,7 @@ function BYOKSettingsForm({ onClose, initialProvider }: { onClose: () => void; i
         <details open={advancedOpen} className="group/adv">
           <summary className="focus-ring inline-flex cursor-pointer list-none items-center gap-1 rounded text-meta font-medium text-fg-muted transition-colors hover:text-fg">
             <ChevronRight className="size-3.5 transition-transform group-open/adv:rotate-90" aria-hidden="true" />
-            {isVertex ? 'Advanced: models' : 'Advanced: models & reviewer passcode'}
+            Advanced: models & reviewer passcode
           </summary>
           <div className="mt-3 flex flex-col gap-4">
             <div className="grid gap-3 sm:grid-cols-2">
@@ -279,47 +264,41 @@ function BYOKSettingsForm({ onClose, initialProvider }: { onClose: () => void; i
               </div>
             </div>
 
-            {!isVertex && (
-              <div className="flex flex-col gap-2">
-                <label htmlFor="byok-passcode" className={labelClass}>
-                  Reviewer demo passcode <span className="font-normal text-fg-subtle">(optional)</span>
-                </label>
-                <Input
-                  id="byok-passcode"
-                  mono
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder="Unlocks the rate-limited fallback key"
-                  value={passcode}
-                  onChange={(event) => setPasscode(event.target.value)}
-                />
-              </div>
-            )}
+            <div className="flex flex-col gap-2">
+              <label htmlFor="byok-passcode" className={labelClass}>
+                Reviewer demo passcode <span className="font-normal text-fg-subtle">(optional)</span>
+              </label>
+              <Input
+                id="byok-passcode"
+                mono
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="Unlocks the rate-limited fallback key"
+                value={passcode}
+                onChange={(event) => setPasscode(event.target.value)}
+              />
+            </div>
           </div>
         </details>
 
-        {!isVertex && (
-          <div role="note" className="flex gap-2.5 rounded-xl bg-surface-sunken p-3">
-            <Info className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" aria-hidden="true" />
-            <p className="text-meta text-fg-muted">
-              <span className="font-medium text-fg">Claude Code / Max.</span> SignalSpec never asks for, stores, or proxies{' '}
-              <code className="font-mono text-fg">claude.ai</code> consumer OAuth session tokens (
-              <code className="font-mono text-fg">CLAUDE_CODE_OAUTH_TOKEN</code>). Claude Max / Team subscribers can use
-              Anthropic Console API key credits here, while Stage 5 hands off directly to your local{' '}
-              <code className="font-mono text-fg">claude</code> CLI.
-            </p>
-          </div>
-        )}
-
-        {!isVertex && (
-          <p className="flex items-center gap-2 text-meta text-fg-subtle">
-            <Lock className="size-3 shrink-0" aria-hidden="true" />
-            {toAccount
-              ? 'Encrypted on our server · never shown again or logged'
-              : 'Stored in this browser tab’s sessionStorage only · never persisted or logged'}
+        <div role="note" className="flex gap-2.5 rounded-xl bg-surface-sunken p-3">
+          <Info className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" aria-hidden="true" />
+          <p className="text-meta text-fg-muted">
+            <span className="font-medium text-fg">Claude Code / Max.</span> SignalSpec never asks for, stores, or proxies{' '}
+            <code className="font-mono text-fg">claude.ai</code> consumer OAuth session tokens (
+            <code className="font-mono text-fg">CLAUDE_CODE_OAUTH_TOKEN</code>). Claude Max / Team subscribers can use
+            Anthropic Console API key credits here, while Stage 5 hands off directly to your local{' '}
+            <code className="font-mono text-fg">claude</code> CLI.
           </p>
-        )}
+        </div>
+
+        <p className="flex items-center gap-2 text-meta text-fg-subtle">
+          <Lock className="size-3 shrink-0" aria-hidden="true" />
+          {toAccount
+            ? 'Encrypted on our server · never shown again or logged'
+            : 'Stored in this browser tab’s sessionStorage only · never persisted or logged'}
+        </p>
       </form>
     </ModalShell>
   );

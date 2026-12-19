@@ -124,9 +124,8 @@ AI coding agents (Claude Code, Cursor, Windsurf, Linear Agent) have compressed t
 - **Primary ICP:** Technical Founders (Pre-Seed to Series A) without a dedicated PM; Product Engineers & Indie SaaS Builders already living in Claude Code / Cursor; Lean Product-Engineering Teams (2–20 people).
 - **Core JTBD:** *"My tool already understands my product and codebase. When I drop in 20–50 messy customer complaints from this week, tell me what is actually costing us users, prove it with exact quotes, show me 2–3 realistic engineering ways to solve it in my actual repo, and let me either launch my coding agent or hand a bulletproof ticket to my engineer."*
 
-### Deferred Commercial Boundaries (DO NOT BUILD BILLING)
-- **Do NOT build Stripe, billing, paywalls, or usage metering.**
-- Preserve clean `workspace.repoSource` (`public | oauth | local`) boundaries in the data model. Never design around "specs remaining" counters (future monetization gates strictly on workflow depth, never on exploring Solution Options or Decision Gates).
+### Commercial Boundaries
+- **Superseded:** plans (Free / Pro), spec credits for hosted AI and Stripe Checkout (test mode only, no SDK, no webhook) are specified in [`ONBOARDING_AND_MONETIZATION.md`](ONBOARDING_AND_MONETIZATION.md). BYOK is never metered or gated, and no live payments exist.
 
 ---
 
@@ -259,7 +258,7 @@ $$\text{Priority Score} = \frac{\sum_{i=1}^{N} \left(w_{\text{type}, i}^{(L)} \c
 - **Strictly Forbidden:** NEVER ask for, collect, store, or proxy `claude.ai` consumer OAuth session tokens (`CLAUDE_CODE_OAUTH_TOKEN`). Note in the BYOK modal that Claude Max/Team subscribers can use their included Anthropic Console API key credits, while Stage 5 hands off to their local `claude` CLI.
 - **Stateless Key Transport:** Stored by default ONLY in browser `sessionStorage`; sent per request via `X-LLM-Api-Key`, `X-LLM-Provider`, optional `X-LLM-Model-Fast`, `X-LLM-Model-Deep`. Stripped from all logs and error traces. Interactive requests use only these headers.
 - **Opt-in Saved Key (background ingestion only):** Signed-in GitHub users may save one key (`anthropic` | `google` | `openai`) via `PUT /api/account/llm-key`. Stored as AES-256-GCM ciphertext (key = HKDF-SHA256(`BYOK_ENCRYPTION_KEY`, info `signalspec/byok-at-rest/v1`); when unset or for legacy ciphertexts, HKDF of `SESSION_ENCRYPTION_KEY` with the same info, and legacy ciphertexts are re-encrypted with the dedicated key on first successful load, random 12-byte IV, AAD = user + provider) in `users/{githubUserId}/llmCredentials/default`; never logged or returned (only `keyLast4` + metadata), consumer OAuth tokens rejected, deletable anytime.
-- **Background Model Resolution:** `resolveBackgroundLLMContext(githubUserId)` (`src/lib/llm/backgroundContext.ts`): saved key → server Vertex AI if the account holds a valid mock entitlement → `null` (project stays pending). Provider 401/403 sets `lastError`; successful runs set `lastUsedAt`.
+- **Background Model Resolution:** `resolveBackgroundLLMContext(githubUserId)` (`src/lib/llm/backgroundContext.ts`): saved key (no `lastError`) → hosted Pro Vertex AI via `consumeHostedAI` (Pro plan only; non-Pro projects skip with `plan_required`) → `null` (project stays pending). Provider 401/403 sets `lastError`; successful runs set `lastUsedAt`.
 - **Default Tiered Models:** Anthropic (`claude-haiku-4-5` / `claude-sonnet-4-5`), Gemini (`gemini-2.5-flash` / `gemini-2.5-pro`), OpenAI (`gpt-4.1-mini` / `gpt-4.1`).
 - **Optional Passcode Fallback:** If `X-Demo-Passcode === process.env.DEMO_PASSCODE`, fall back to `DEMO_FALLBACK_GEMINI_KEY` with Firestore rate limits (max 3 new live runs/IP/hour, max 25 global fallback runs/day).
 
@@ -294,7 +293,7 @@ Keep every document well under Firestore's 1 MiB limit:
 - `workspaces/{workspaceId}/compiledSpecs/{clusterId}`: `{ selectedOptionTier, activeGateChoices, readinessScore, markdownSnapshot, updatedAt }`.
 - `rateLimits/{bucketKey}`: `{ count, windowStart }` (for fallback Gemini key protection).
 - `users/{githubUserId}/llmCredentials/default`: `{ provider, ciphertext, keyLast4, modelFast?, modelDeep?, createdAt, updatedAt, lastUsedAt?, lastError? }` (opt-in saved key; ciphertext only, see §8).
-- `users/{githubUserId}/entitlements/vertex`: `{ entitlementId, plan: "vertex_mock", issuedAt, expiresAt }` (no card data).
+- `users/{githubUserId}/billing/account` (`BillingAccountDoc`), `users/{githubUserId}/checkoutSessions/{id}` (fulfilment marker) and `anonUsage/{anonSessionId}`: plan, spec credits and Stripe ids only, never card data (see `ONBOARDING_AND_MONETIZATION.md` §8.5).
 - `workspaces/{workspaceId}/ingestState/lease`: `{ holder, expiresAt, day, runsToday }` (background tick overlap lock + per-project daily run cap).
 
 ## 11. Complete API Surface & SSE Event Contract
@@ -303,9 +302,7 @@ Keep every document well under Firestore's 1 MiB limit:
   - `GET /api/auth/github/login` | `GET /api/auth/github/callback` *(defaults to `/projects` when `returnTo` is omitted/unsafe; safe relative redirects preserved)* | `POST /api/auth/github/logout` | `GET /api/auth/me` *(includes `githubOAuthConfigured: boolean` when both `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are set)*
   - `GET /api/repos/private-list`
   - `GET /api/repos/suggestions?projectId=…&name=…&limit=…` *(401 unauthenticated; paginates `GET /user/repos` with 401 refresh; deterministically ranks via `src/lib/engine/repoSuggester.ts` against project name & existing project repos, excluding already-attached repos; returns `{ suggestions: [{ repo, score, reason }], totalCandidates }`)*
-- **Billing (mock Vertex AI entitlement, test mode — no real processor):**
-  - `GET /api/billing/entitlement` $\to$ `{ vertexEntitled, expiresAt?, accountVertexEntitled?, accountExpiresAt? }` (account fields only when signed in; a valid account entitlement re-issues the cookie) | `POST /api/billing/mock-checkout` (`{ cardNumber, expiry, cvc }`; 400 `INVALID_PAYMENT_DETAILS`, 402 `CARD_DECLINED`, 200 sets the encrypted entitlement cookie and, when signed in, persists `users/{id}/entitlements/vertex`)
-  - LLM routes return `402 VERTEX_PAYMENT_REQUIRED` for `X-LLM-Provider: vertex` without a valid entitlement. See `docs/VERTEX_PAYMENT_PLAN.md`.
+- **Billing & try (Stripe test mode, hosted-AI credits):** `GET /api/billing/status` | `POST /api/billing/checkout` | `POST /api/billing/confirm` | `POST /api/billing/portal` | `POST /api/try` (anonymous or signed-in first run). LLM routes without a BYOK key use hosted AI and return `402 CREDITS_EXHAUSTED`, `429 HOSTED_AI_DAILY_LIMIT` or `401 SIGN_IN_REQUIRED`; plan gates return `402 PRO_REQUIRED`. Contracts: `docs/ONBOARDING_AND_MONETIZATION.md` §8.
 - **Projects CRUD (GitHub-authenticated only; 401 unauthenticated, 403/404 for foreign/demo/anon docs):**
   - `GET /api/projects` $\to$ `{ projects }` | `POST /api/projects` (`{ name, repos?, activeLens? }`) $\to$ `201 { project }`
   - `GET /api/projects/[id]` $\to$ `{ project }` | `PATCH /api/projects/[id]` (`{ name }`) $\to$ `{ project }` | `DELETE /api/projects/[id]` $\to$ `{ deleted: true, id }` *(deletes subcollections)*
@@ -345,8 +342,9 @@ Keep active GCP Secret Manager secrets to **$\le 6$** ($0/mo free tier):
 | `GITHUB_PUBLIC_PAT` | Secret Manager (#3) | Read-only PAT for public repo Path B (5,000 req/hr) |
 | `SESSION_ENCRYPTION_KEY` | Secret Manager (#4) | 32-byte hex key for AES-256-GCM cookies; legacy HKDF root for saved BYOK keys (fallback when `BYOK_ENCRYPTION_KEY` is unset) |
 | `BYOK_ENCRYPTION_KEY` | Secret Manager (#4b) | 32-byte hex HKDF root for opt-in saved BYOK keys at rest; decouples them from `SESSION_ENCRYPTION_KEY` rotation (do not rotate without re-encrypting saved keys) |
-| `DEMO_FALLBACK_GEMINI_KEY` | Secret Manager (#5, opt.) | Optional passcode-gated Gemini key for keyless reviewers |
-| `DEMO_PASSCODE` | Secret Manager (#6, opt.) | Passcode unlocking fallback key |
+| `STRIPE_SECRET_KEY` | Secret Manager (#6, opt.) | Stripe **test-mode** secret key (`sk_test_…`; live keys are refused). Unset disables upgrades |
+| `DEMO_FALLBACK_GEMINI_KEY` | Secret Manager (opt., no longer fits) | Optional passcode-gated Gemini key for keyless reviewers |
+| `DEMO_PASSCODE` | Secret Manager (opt., no longer fits) | Passcode unlocking fallback key |
 | `NEXT_PUBLIC_APP_URL` | Cloud Run plain env var | Base URL (`https://signalspec-xxx.run.app` or `http://localhost:3000`) |
 | `NEXT_PUBLIC_GITHUB_APP_SLUG` | Cloud Run plain env var | GitHub App slug for install & "Manage Repos" links |
 | `GOOGLE_CLOUD_PROJECT` | Cloud Run plain env var | GCP Project ID (Firestore uses ADC automatically on Cloud Run) |

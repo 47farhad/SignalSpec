@@ -37,19 +37,26 @@ describe('describeBackground (header phrases)', () => {
     expect(phrase(bg({ pendingCount: 12 }), 12, 'none')).toBe('12 waiting');
     expect(phrase(bg(), 0, 'none')).toBe('Background off');
     expect(phrase(bg({ state: 'paused', lastError: { code: 'KEY_INVALID', message: 'x', at: minutesAgo(5) } }), 12, 'none')).toBe('Processing paused');
-    expect(phrase(bg({ state: 'retrying', retryAt: '2026-12-18T14:30:00' }), 2, 'vertex')).toMatch(/^Retrying at /);
+    expect(phrase(bg({ state: 'retrying', retryAt: '2026-12-18T14:30:00' }), 2, 'hosted')).toMatch(/^Retrying at /);
     // A client-side run takes precedence over the stored state.
     expect(phrase(bg(), 5, 'saved_key', { activity: 'process' })).toBe('Processing 5 items');
   });
 
-  it('tells a rejected key from an expired Vertex entitlement and offers the matching fix', () => {
+  it('explains a rejected key and offers to replace it', () => {
     const rejected = describeBackground(bg({ state: 'paused', lastError: { code: 'KEY_INVALID', message: 'x', at: minutesAgo(5) } }), 12, 'none', { credential });
     expect(rejected.detail).toContain('Your saved Anthropic key was rejected');
     expect(rejected.detail).toContain('12 items waiting.');
     expect(rejected.fix).toBe('replace_key');
-    const expired = describeBackground(bg({ state: 'paused', lastError: { code: 'VERTEX_EXPIRED', message: 'x', at: minutesAgo(5) } }), 12, 'none');
-    expect(expired.detail).toContain('Vertex AI access expired');
-    expect(expired.fix).toBe('renew_vertex');
+  });
+
+  it('says it is not watching when background processing is off (not Pro)', () => {
+    const off = describeBackground(bg(), 0, 'none');
+    expect(off.detail).toBe('Not watching. Pro re-checks new feedback every 15 min.');
+    expect(off.fix).toBe('watch');
+  });
+
+  it('names SignalSpec AI when hosted processing is on', () => {
+    expect(describeBackground(bg(), 0, 'hosted').detail).toBe('On · every 15 min via SignalSpec AI');
   });
 });
 
@@ -88,7 +95,7 @@ describe('sidebarGlyph priority', () => {
 });
 
 describe('BackgroundStatus popover', () => {
-  const baseProps = { pendingCount: 0, mode: 'saved_key' as ProcessingMode, credential, canProcess: true, onProcessNow: vi.fn(), onSetUp: vi.fn() };
+  const baseProps = { pendingCount: 0, mode: 'saved_key' as ProcessingMode, credential, canProcess: true, onProcessNow: vi.fn(), onSetUp: vi.fn(), onWatch: vi.fn() };
 
   it('shows the phrase as the summary label and the healthy details in the popover', () => {
     render(<BackgroundStatus {...baseProps} background={bg()} />);
@@ -101,13 +108,20 @@ describe('BackgroundStatus popover', () => {
     expect(within(region).getByRole('button', { name: 'Process now' })).toBeDisabled();
   });
 
-  it('runs the fix action: Set up when off, Replace key when the key was rejected', () => {
+  it('runs the fix action: Watch my feedback (Pro) when off, Replace key when the key was rejected', () => {
     const onSetUp = vi.fn();
-    const { rerender } = render(<BackgroundStatus {...baseProps} mode="none" credential={null} canProcess={false} pendingCount={12} background={bg({ pendingCount: 12 })} onSetUp={onSetUp} />);
+    const onWatch = vi.fn();
+    const { rerender } = render(
+      <BackgroundStatus {...baseProps} mode="none" credential={null} canProcess={false} pendingCount={12} background={bg({ pendingCount: 12 })} onSetUp={onSetUp} onWatch={onWatch} />,
+    );
     expect(screen.getByText('12 waiting')).toBeInTheDocument();
+    expect(screen.getByText('Not watching. Pro re-checks new feedback every 15 min.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Process now' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Set up' }));
-    expect(onSetUp).toHaveBeenCalledTimes(1);
+    const watch = screen.getByRole('button', { name: /Watch my feedback/ });
+    expect(within(watch).getByText('Pro')).toBeInTheDocument();
+    fireEvent.click(watch);
+    expect(onWatch).toHaveBeenCalledTimes(1);
+    expect(onSetUp).not.toHaveBeenCalled();
 
     rerender(
       <BackgroundStatus
@@ -120,7 +134,7 @@ describe('BackgroundStatus popover', () => {
     );
     expect(screen.getByText('Processing paused')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Replace key' }));
-    expect(onSetUp).toHaveBeenCalledTimes(2);
+    expect(onSetUp).toHaveBeenCalledTimes(1);
   });
 
   it('Process now is available with a session key even when background processing is off', () => {
@@ -128,7 +142,7 @@ describe('BackgroundStatus popover', () => {
     render(<BackgroundStatus {...baseProps} mode="none" credential={null} canProcess pendingCount={12} background={bg({ pendingCount: 12 })} onProcessNow={onProcessNow} />);
     fireEvent.click(screen.getByRole('button', { name: 'Process now' }));
     expect(onProcessNow).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Set up' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Watch my feedback/ })).toBeInTheDocument();
   });
 
   it('disables Process now while a run is active and mentions failed items', () => {
@@ -136,6 +150,14 @@ describe('BackgroundStatus popover', () => {
     expect(screen.getByRole('button', { name: 'Process now' })).toBeDisabled();
     expect(screen.getByText(/3 items couldn’t be processed and were set aside\. Only waiting items are processed\./)).toBeInTheDocument();
     expect(screen.queryByText(/retried/)).not.toBeInTheDocument();
+  });
+
+  it('shows the hosted source and a Manage key action when SignalSpec AI is on', () => {
+    render(<BackgroundStatus {...baseProps} mode="hosted" credential={null} background={bg()} />);
+    const region = screen.getByRole('region', { name: 'Background processing' });
+    expect(within(region).getByText('On · every 15 min via SignalSpec AI')).toBeInTheDocument();
+    expect(within(region).queryByRole('button', { name: /Watch my feedback/ })).not.toBeInTheDocument();
+    expect(within(region).getByRole('button', { name: 'Manage key' })).toBeInTheDocument();
   });
 
   it('closes on Escape and returns focus to the summary', () => {

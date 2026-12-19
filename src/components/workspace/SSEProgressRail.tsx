@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Check, LoaderCircle, TriangleAlert } from 'lucide-react';
 import type { CompletedStage, SSEProgress, SSEStreamError } from '@/hooks/useSSEStream';
-import { Badge, Button, Kbd, ProgressBar, cn } from '@/components/ui';
+import { Badge, Button, ProgressBar, cn } from '@/components/ui';
 
 const STAGE_LABELS: Record<number, string> = {
   0: 'RepoGraph Index',
@@ -14,16 +14,6 @@ const STAGE_LABELS: Record<number, string> = {
   5: 'Spec Compile',
 };
 
-/** Path A onboarding replay: 4 steps across 2.5s. */
-export const DEMO_REPLAY_DURATION_MS = 2500;
-const DEMO_TICK_MS = 50;
-const DEMO_STEPS = [
-  'RepoGraph Snapshot Hit',
-  '24/24 Verbatim Quotes Verified',
-  '4 Clusters & 2 Contradictions Mapped',
-  'Deterministic Lens Ranking Ready',
-] as const;
-
 export interface SSEProgressRailProps {
   isStreaming?: boolean;
   progress?: SSEProgress | null;
@@ -31,11 +21,10 @@ export interface SSEProgressRailProps {
   error?: SSEStreamError | null;
   onCancel?: () => void;
   onRetry?: () => void;
-  /** Shown when `error.code` is `"MISSING_LLM_KEY"` or `"VERTEX_PAYMENT_REQUIRED"`. */
+  /** Shown when `error.code` is `"MISSING_LLM_KEY"` (`"Configure BYOK Key"`) or `"HOSTED_AI_DAILY_LIMIT"` (`"Use your own API key"`). */
   onConfigureKey?: () => void;
-  /** Plays the skippable 2.5s Path A replay instead of live progress. */
-  demoReplay?: boolean;
-  onDemoReplayComplete?: () => void;
+  /** Shown as `"See plans"` when `error.code` is `"CREDITS_EXHAUSTED"` or `"PRO_REQUIRED"`. */
+  onUpgrade?: () => void;
   className?: string;
 }
 
@@ -80,14 +69,7 @@ function TimelineRow({ state, title, children }: { state: StepState; title?: str
   );
 }
 
-export function SSEProgressRail(props: SSEProgressRailProps) {
-  if (props.demoReplay) {
-    return <DemoReplay onComplete={props.onDemoReplayComplete} className={props.className} />;
-  }
-  return <LiveRail {...props} />;
-}
-
-function LiveRail({
+export function SSEProgressRail({
   isStreaming = false,
   progress = null,
   completedStages = [],
@@ -95,6 +77,7 @@ function LiveRail({
   onCancel,
   onRetry,
   onConfigureKey,
+  onUpgrade,
   className,
 }: SSEProgressRailProps) {
   if (!isStreaming && !error && completedStages.length === 0) return null;
@@ -131,9 +114,14 @@ function LiveRail({
             <span className="font-mono text-meta tabular-nums text-danger">{error.code}</span>
             <p className="mt-1 text-meta text-fg-muted">{error.message}</p>
             <div className="mt-2.5 flex gap-2">
-              {(error.code === 'MISSING_LLM_KEY' || error.code === 'VERTEX_PAYMENT_REQUIRED') && onConfigureKey && (
+              {(error.code === 'MISSING_LLM_KEY' || error.code === 'HOSTED_AI_DAILY_LIMIT') && onConfigureKey && (
                 <Button size="sm" variant="primary" onClick={onConfigureKey}>
-                  {error.code === 'VERTEX_PAYMENT_REQUIRED' ? 'Unlock Vertex AI' : 'Configure BYOK Key'}
+                  {error.code === 'HOSTED_AI_DAILY_LIMIT' ? 'Use your own API key' : 'Configure BYOK Key'}
+                </Button>
+              )}
+              {(error.code === 'CREDITS_EXHAUSTED' || error.code === 'PRO_REQUIRED') && onUpgrade && (
+                <Button size="sm" variant="primary" onClick={onUpgrade}>
+                  See plans
                 </Button>
               )}
               {error.retryable && onRetry && (
@@ -153,73 +141,6 @@ function LiveRail({
           </Button>
         </div>
       )}
-    </section>
-  );
-}
-
-function DemoReplay({ onComplete, className }: { onComplete?: () => void; className?: string }) {
-  const [elapsed, setElapsed] = useState(0);
-  const doneRef = useRef(false);
-  const onCompleteRef = useRef(onComplete);
-  useEffect(() => {
-    onCompleteRef.current = onComplete;
-  }, [onComplete]);
-
-  const finishRef = useRef(() => {
-    if (doneRef.current) return;
-    doneRef.current = true;
-    onCompleteRef.current?.();
-  });
-
-  useEffect(() => {
-    let t = 0;
-    const interval = setInterval(() => {
-      t += DEMO_TICK_MS;
-      setElapsed(t);
-      if (t >= DEMO_REPLAY_DURATION_MS) {
-        clearInterval(interval);
-        finishRef.current();
-      }
-    }, DEMO_TICK_MS);
-
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      clearInterval(interval);
-      finishRef.current();
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, []);
-
-  const stepMs = DEMO_REPLAY_DURATION_MS / DEMO_STEPS.length;
-  const activeIndex = Math.min(DEMO_STEPS.length, Math.floor(elapsed / stepMs));
-  const percent = Math.min(100, (elapsed / DEMO_REPLAY_DURATION_MS) * 100);
-
-  return (
-    <section aria-label="Pipeline replay" className={className}>
-      <ol className="flex flex-col">
-        {DEMO_STEPS.map((label, i) => {
-          const state: StepState = i < activeIndex ? 'done' : i === activeIndex ? 'active' : 'pending';
-          return (
-            <TimelineRow key={label} state={state} title={`S${i}`}>
-              <span className={cn('text-[13px]', state === 'pending' ? 'text-fg-subtle' : state === 'active' ? 'text-fg' : 'text-fg-muted')}>
-                {label}
-              </span>
-            </TimelineRow>
-          );
-        })}
-      </ol>
-      <div className="mt-3 flex items-center gap-3">
-        <ProgressBar value={percent} tone="info" className="flex-1" />
-        <Button size="sm" variant="ghost" onClick={() => finishRef.current()}>
-          Skip
-          <Kbd aria-hidden="true">Esc</Kbd>
-        </Button>
-      </div>
     </section>
   );
 }
