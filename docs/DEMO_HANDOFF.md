@@ -33,7 +33,40 @@ Background reading: [`README.md`](../README.md), [`MASTER_PLAN.md`](MASTER_PLAN.
 - **Seed through the real webhook, not a fake fixture.** `POST /api/webhooks/feedback/[workspaceId]` ([route](../src/app/api/webhooks/feedback/[workspaceId]/route.ts)) accepts `{ provider, externalId?, channelName?, text, authorId?, segment? }`. A small script posts the reviews, and they go through the real pipeline. In the video, say that connectors push into this webhook and were simulated for the demo.
   - The channel list today is `"intercom" | "slack" | "zendesk" | "discord"` (`FeedbackSourceProvider`, [`src/types/signalspec.ts`](../src/types/signalspec.ts) ~L1125). Showing Reddit, WhatsApp or App Store labels means extending that frozen type. It's a small, deliberate change, plus test updates.
 
-## First task in this chat: choose the demo project
+## Current plan & state (updated 2026-12-19)
+
+Decisions locked in from the previous chat — start here:
+
+- **Demo project chosen:** the 4 private **`nlf-6-*`** repos under `47farhad` (`nlf-6-web`, `nlf-6-backend`, `nlf-6-admin`, `nlf-6-hoodies`).
+- **Running on the live SignalSpec app** (`https://signalspec-enndsztika-el.a.run.app`), not locally:
+  - The user's main account is already **Pro** (private repos allowed) and `signalspec-app` already has access to all 4 `nlf-6-*` repos.
+  - **Verified directly in prod** (`signalspec-prod`, `asia-south1`, `PROJECT_STATUS.md` is stale): `aiplatform.googleapis.com`, `billingbudgets.googleapis.com`, `cloudscheduler.googleapis.com`, `firestore.googleapis.com`, and `run.googleapis.com` are enabled; `signalspec-runtime@signalspec-prod.iam.gserviceaccount.com` has `roles/aiplatform.user`; Cloud Run has `GOOGLE_VERTEX_PROJECT=signalspec-prod`, `GOOGLE_VERTEX_LOCATION=global`, `STRIPE_SECRET_KEY` bound (`GET /api/billing/status` → `stripeConfigured: true`), `INGEST_TICK_SA_EMAIL`, `INGEST_TICK_AUDIENCE`, and `ENABLE_LOCAL_AGENT_BRIDGE=false`.
+- **CI/CD & prod isolation for `nlf-6-*`:**
+  - SignalSpec is read-only against GitHub (indexes `main`, never pushes or opens PRs).
+  - For the live fix on camera, use **dedicated local checkouts on a local-only branch** (e.g. `demo/signalspec`) and **never push** — especially protecting `nlf-6-backend`'s auto-deploy workflows (`deploy-production.yml`, `deploy-staging.yml`). Point local `.env.local` only at dummy/dev data; never use prod DBs, buckets, tokens, or real attendee PII on camera.
+- **Handoff method (Option 1 — zero code change):** `ENABLE_LOCAL_AGENT_BRIDGE=false` in prod, so on camera copy the generated Claude Code CLI command (or download `.claude/specs/<slug>.md`) from `DualHandoffPanel` and paste it into a local terminal sitting in the `demo/signalspec` branch.
+- **Seed dataset & webhook script pushed to `main` (`ebec95c`) and deployed** (Deploy run `50522052245` green):
+  - [`scripts/demo/nlf-6-feedback.json`](../scripts/demo/nlf-6-feedback.json) — **37 fictional items** (`intercom`: 9, `discord`: 11, `zendesk`: 6, `slack`: 11; 6 `enterprise` society heads; `.example` addresses only):
+    1. **Attendee card print/download & name clipping (`/card/[id]` in `nlf-6-web`)** — 10 items (8 unique + 2 same-author duplicates, 2 `enterprise`) — clear #1 winner with a small, visible fix.
+    2. **Module clash handling & team roster (`/register` in `nlf-6-web`)** — 8 items with a **deliberate contradiction** (`ClashNotice`: hard-block overlapping modules vs. allow override for multi-member delegations) to trigger a Decision Gate.
+    3. **Gate QR scanner speed & re-scan feedback (`/scan` in `nlf-6-admin`)** — 6 items.
+    4. **Hoodie exchange filtering & match clarity (`SupplyDemandBoard` / `MatchStatusBanner` in `nlf-6-hoodies`)** — 5 items.
+    5. **Certificates (`/c/[code]`, `/certificates`)** — 4 items.
+    6. **Noise** — 4 items (`+1`, `thanks!`, `same here lol`, `bump — any update?`).
+  - [`scripts/demo/seed-webhook.mjs`](../scripts/demo/seed-webhook.mjs) — zero-dependency script targeting `POST https://signalspec-enndsztika-el.a.run.app/api/webhooks/feedback/<workspaceId>` with `x-signalspec-webhook-token` (`--dry-run` verified).
+
+## Where to continue next (fresh chat checklist)
+
+1. **Create & index the 4-repo `nlf-6-*` project** on the live app. Verify `nlf-6-web` after indexing (it has 688 blobs vs. the `400` manifest path cap — check that key app/component files made it in).
+2. **Seed feedback through the real webhook** (get the full `webhookToken` from the inbox API response if the UI truncates it):
+   ```powershell
+   node scripts/demo/seed-webhook.mjs --workspace-id "<WORKSPACE_ID>" --token "<WEBHOOK_TOKEN>"
+   ```
+3. **Run the live end-to-end dry run** (first live verification of Vertex AI + GitHub indexing + clustering): process the inbox, confirm noise scrubbing, deduping, and the `/register` contradiction, and verify `/card/[id]` ranks #1.
+4. **Solve, decide, compile, and hand off:** solve the top issue, answer Decision Gates, copy the Claude Code command from `DualHandoffPanel`, and apply the fix in a local-only `demo/signalspec` branch (no pushes).
+5. **Rehearse, record, and prep interview Q&A:** record the 5–10 min video (keep `dubinc/dub` at `/projects/demo-dub?entry=demo` as backup), then polish PM talking points.
+
+## First task in this chat: choose the demo project (completed)
 
 Ask the user which repo(s) they have in mind, then evaluate them against these criteria:
 
@@ -54,14 +87,14 @@ Ask the user which repo(s) they have in mind, then evaluate them against these c
 3. **Dry-run end to end locally** with the user's own key: index, seed, process, rank, solve the top issue, compile, hand off, and have Claude Code apply the fix. Fix whatever breaks.
 4. **Rehearse, then record.** LLM output varies; record the good take. Solutions are cached once generated, so reopening an issue stays stable.
 
-## Known risks (from PROJECT_STATUS)
+## Known risks (from PROJECT_STATUS / live checks)
 
-- **Live LLM pipelines have never run end to end against real GitHub or LLM APIs**; they're covered only by unit tests with mocked providers. The dry run is required.
-- Hosted Vertex AI on the deployed site is still pending a Terraform apply and an image deploy. Use the user's own key.
+- **Live LLM pipelines have not yet been run end to end against real GitHub or Vertex AI APIs**; unit tests use mocked providers. The dry run is required (prod Vertex AI env/IAM/APIs *are* now verified live on `signalspec-prod`).
 - Browser visual QA (1440 px / 390 px) and the full landing redesign pass are still open. Check the UI for rough edges before recording.
-- The only path verified live is the `dubinc/dub` demo (`/projects/demo-dub?entry=demo`). Keep it as a **backup** in case the real repo run is flaky.
-- Recording locally is recommended: own key, no plan limits, and the dev-only **Local Agent Bridge** can launch Claude Code in one click (`ENABLE_LOCAL_AGENT_BRIDGE=true`, `TARGET_REPO_DIR`). That makes a strong "instant fix" moment. It needs `.env.local` set up with Firestore and GitHub App credentials (see `.env.example`).
-- Keep API keys, tokens and real customer names off screen.
+- `nlf-6-web` has 688 blobs vs. the `400` manifest path cap (`PROJECT_LIMITS.MAX_MANIFEST_PATHS`). Confirm key source files were indexed.
+- The only path previously verified live is the `dubinc/dub` demo (`/projects/demo-dub?entry=demo`). Keep it as a **backup** in case the real repo run is flaky.
+- The dev-only Local Agent Bridge is disabled on the live app (`ENABLE_LOCAL_AGENT_BRIDGE=false`). Use Option 1 (copy CLI command → paste in local `demo/signalspec` terminal).
+- Keep API keys, tokens, prod credentials, and real attendee/customer names off screen.
 
 ## Draft video outline (5–10 min)
 
