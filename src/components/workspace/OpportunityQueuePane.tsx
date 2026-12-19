@@ -296,7 +296,7 @@ function ClusterCard({
         <div className="mt-1.5 flex items-start gap-3 pl-[34px]">
           <p className="min-w-0 flex-1 text-meta text-fg-subtle">
             <span className="tabular-nums" title="Deduplicated accounts">
-              {score.effectiveAccountCount} accts
+              {score.effectiveAccountCount} {score.effectiveAccountCount === 1 ? 'acct' : 'accts'}
             </span>
             {markers && markers.addedSignals > 0 && (
               <>
