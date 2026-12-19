@@ -18,11 +18,13 @@ import { LLMExecutionError, setMockStructuredGeneratorForTests } from "@/lib/llm
 import { encryptPayload } from "@/lib/security/crypto";
 import type { RepoGraph } from "@/types/signalspec";
 
-// Shrink the interactive run budget so the deadline path is testable.
-vi.mock("@/lib/constants", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/constants")>()),
-  INTERACTIVE_RUN_BUDGET_MS: 40,
-}));
+// Only the deadline test shrinks the interactive run budget; a tiny global budget made the
+// other tests race the deadline on slow machines.
+const budget = vi.hoisted(() => ({ ms: 240_000 }));
+vi.mock("@/lib/constants", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/constants")>();
+  return Object.defineProperty({ ...actual }, "INTERACTIVE_RUN_BUDGET_MS", { get: () => budget.ms, enumerable: true });
+});
 
 const REPO_GRAPH: RepoGraph = {
   repoFullName: "acme/app",
@@ -107,6 +109,7 @@ async function runSignals(projectId: string): Promise<string> {
 
 describe("POST /api/signals/run never marks items processed on failed extraction", () => {
   beforeEach(() => {
+    budget.ms = 240_000;
     process.env.SESSION_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
     resetMemoryDbForTests();
   });
@@ -135,6 +138,7 @@ describe("POST /api/signals/run never marks items processed on failed extraction
   });
 
   it("stops at the interactive run deadline, leaves items pending, and ends the stream with RUN_TIMEOUT", async () => {
+    budget.ms = 40;
     const projectId = await setupProjectWithPending(2);
     setMockStructuredGeneratorForTests(
       <T>(args: { abortSignal?: AbortSignal }) =>
