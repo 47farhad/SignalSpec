@@ -337,8 +337,31 @@ describe('projects sidebar', () => {
     await screen.findByRole('link', { name: 'Billing revamp' });
     fireEvent.keyDown(window, { key: '[' });
     expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Billing revamp' })).toHaveTextContent('BI');
+    expect(screen.getByRole('link', { name: 'Billing revamp' })).toHaveTextContent('BR');
     fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+    expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBeInTheDocument();
+  });
+
+  it('collapses via button, restores via Expand sidebar, and expands when clicking empty rail space', async () => {
+    const chess = project('p2', 'Chess Lab', [], '2026-01-01T00:00:00.000Z');
+    const apollo = project('p3', 'Apollo', [], '2026-01-01T00:00:00.000Z');
+    api({ 'GET /api/projects': () => ({ projects: [billing, chess, apollo] }) });
+    mount();
+    await screen.findByRole('link', { name: 'Billing revamp' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+    expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Chess Lab' })).toHaveTextContent('CL');
+    expect(screen.getByRole('link', { name: 'Apollo' })).toHaveTextContent('AP');
+    expect(screen.getByRole('link', { name: 'Dub (demo)' })).toHaveTextContent('D');
+    expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
+    expect(screen.getByRole('button', { name: 'Account menu for @octo' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+    expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+    fireEvent.click(screen.getByRole('navigation', { name: 'Projects' }));
     expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBeInTheDocument();
   });
 });

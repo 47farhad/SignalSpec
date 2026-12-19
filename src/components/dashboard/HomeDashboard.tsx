@@ -4,14 +4,16 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, Check, ChevronDown, LoaderCircle, Plus } from 'lucide-react';
-import type { ProjectListItem, ProjectOverview, ProjectOverviewIssue } from '@/types/signalspec';
+import type { ProjectActivityDay, ProjectListItem, ProjectOverview, ProjectOverviewIssue } from '@/types/signalspec';
 import { PROJECT_LIMITS } from '@/lib/constants';
 import { openUpgrade } from '@/components/billing/openUpgrade';
 import { sidebarGlyph, timeAgo, type SidebarGlyph } from '@/components/projects/BackgroundStatus';
 import { RepoChip, RepoStatusDot } from '@/components/projects/RepoChip';
 import { ApiError, projectsApi } from '@/components/projects/projectsApi';
-import { Badge, Button, Card, Input, MonoText, buttonClasses, cn } from '@/components/ui';
+import { Badge, Button, Card, Input, MonoText, PriorityScore, buttonClasses, cn } from '@/components/ui';
 import { repoStatus, useRequiredProjects } from '@/hooks/useProjects';
+import { ActivityChart } from './ActivityChart';
+import { Sparkline } from './Sparkline';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -121,6 +123,7 @@ export function HomeDashboard() {
   const [failedIds, setFailedIds] = useState<Set<string>>(new Set());
   const [overviewStatus, setOverviewStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [activityFilter, setActivityFilter] = useState<string>('all');
 
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
@@ -207,6 +210,45 @@ export function HomeDashboard() {
     });
   }, [projects.items, overviews]);
 
+  const aggregateActivity = useMemo<ProjectActivityDay[]>(() => {
+    const byDate = new Map<string, ProjectActivityDay>();
+    for (const ov of Object.values(overviews)) {
+      for (const day of ov.activity ?? []) {
+        const existing = byDate.get(day.date);
+        if (existing) {
+          existing.signals += day.signals;
+          existing.newIssues += day.newIssues;
+        } else {
+          byDate.set(day.date, { date: day.date, signals: day.signals, newIssues: day.newIssues });
+        }
+      }
+    }
+    return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+  }, [overviews]);
+
+  const pulseTotals = useMemo(() => {
+    const all = Object.values(overviews);
+    return {
+      signals: aggregateActivity.reduce((sum, d) => sum + d.signals, 0),
+      newIssues: aggregateActivity.reduce((sum, d) => sum + d.newIssues, 0),
+      waiting: all.reduce((sum, ov) => sum + ov.pendingCount, 0),
+      accounts: all.reduce((sum, ov) => sum + ov.accountCount, 0),
+    };
+  }, [overviews, aggregateActivity]);
+
+  const activeActivityDays = useMemo(() => {
+    if (activityFilter !== 'all') {
+      const selected = overviews[activityFilter];
+      if (selected?.activity) return selected.activity;
+    }
+    return aggregateActivity;
+  }, [activityFilter, overviews, aggregateActivity]);
+
+  const mostRecentProject = useMemo(() => {
+    if (projects.items.length === 0) return undefined;
+    return [...projects.items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+  }, [projects.items]);
+
   function startCreating() {
     setCreating(true);
     setCreateError(null);
@@ -261,6 +303,107 @@ export function HomeDashboard() {
           </p>
         </header>
 
+        {/* Pulse */}
+        <section aria-labelledby="pulse-heading">
+          <h2 id="pulse-heading" className="sr-only">
+            Pulse
+          </h2>
+          {overviewStatus === 'loading' ? (
+            <div className="h-[76px] animate-progress-pulse rounded-paper bg-surface-hover" aria-hidden="true" />
+          ) : (
+            <Card className="overflow-hidden p-0">
+              <div className="grid grid-cols-2 gap-px bg-line sm:grid-cols-4 sm:gap-0 sm:divide-x sm:divide-line sm:bg-transparent">
+                <div className="flex flex-col gap-1 bg-surface px-4 py-3">
+                  <span className="font-mono text-[22px] leading-tight tabular-nums text-fg">
+                    {pulseTotals.signals}
+                  </span>
+                  <span className="text-meta text-fg-subtle">signals</span>
+                  <div className="mt-0.5 flex items-center gap-1.5">
+                    <Sparkline
+                      values={aggregateActivity.map((d) => d.signals)}
+                      width={64}
+                      height={18}
+                      label="Signals over the last 14 days"
+                    />
+                    <span className="text-2xs text-fg-faint">14d</span>
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1 bg-surface px-4 py-3">
+                  <span className="font-mono text-[22px] leading-tight tabular-nums text-fg">
+                    {pulseTotals.newIssues}
+                  </span>
+                  <span className="text-meta text-fg-subtle">new issues</span>
+                  <div className="mt-0.5 flex items-center gap-1.5">
+                    <Sparkline
+                      values={aggregateActivity.map((d) => d.newIssues)}
+                      width={64}
+                      height={18}
+                      label="New issues over the last 14 days"
+                    />
+                    <span className="text-2xs text-fg-faint">14d</span>
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1 bg-surface px-4 py-3">
+                  <span
+                    className={cn(
+                      'font-mono text-[22px] leading-tight tabular-nums',
+                      pulseTotals.waiting > 0 ? 'text-warning' : 'text-fg',
+                    )}
+                  >
+                    {pulseTotals.waiting}
+                  </span>
+                  <span className="text-meta text-fg-subtle">waiting to process</span>
+                </div>
+                <div className="flex flex-col gap-1 bg-surface px-4 py-3">
+                  <span className="font-mono text-[22px] leading-tight tabular-nums text-fg">
+                    {pulseTotals.accounts}
+                  </span>
+                  <span className="text-meta text-fg-subtle">accounts heard from</span>
+                </div>
+              </div>
+            </Card>
+          )}
+        </section>
+
+        {/* Activity chart */}
+        <section aria-labelledby="activity-heading" className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="activity-heading" className="text-meta font-medium text-fg">
+              Activity
+              <span className="font-medium text-fg-subtle"> · last 14 days</span>
+            </h2>
+            {projects.items.length >= 2 && (
+              <select
+                aria-label="Activity for"
+                value={activityFilter}
+                onChange={(event) => setActivityFilter(event.target.value)}
+                className="focus-ring h-8 rounded-md border border-line-strong bg-surface px-2.5 text-meta text-fg shadow-paper"
+              >
+                <option value="all">All projects</option>
+                {projects.items.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+          {overviewStatus === 'loading' ? (
+            <div className="h-[180px] animate-progress-pulse rounded-paper bg-surface-hover" aria-hidden="true" />
+          ) : (
+            <Card className="p-5">
+              <ActivityChart
+                days={activeActivityDays}
+                emptyActionHref={
+                  mostRecentProject
+                    ? `/projects/${encodeURIComponent(mostRecentProject.id)}`
+                    : undefined
+                }
+              />
+            </Card>
+          )}
+        </section>
+
         {/* Catch up */}
         <section aria-labelledby="catch-up-heading" className="flex flex-col gap-3">
           <h2 id="catch-up-heading" className="text-meta font-medium text-fg-subtle">
@@ -305,9 +448,7 @@ export function HomeDashboard() {
                             </MonoText>
                             <span className="min-w-0 flex-1 truncate text-fg">{issue.title}</span>
                             <ChangeMarker change={issue.change} />
-                            <MonoText tone="muted" className="w-14 shrink-0 text-right text-meta tabular-nums">
-                              P {issue.priorityScore.toFixed(2)}
-                            </MonoText>
+                            <PriorityScore value={issue.priorityScore} className="w-24 shrink-0 justify-end text-right text-meta" />
                           </Link>
                         </li>
                       ))}
@@ -405,26 +546,52 @@ export function HomeDashboard() {
                       </Button>
                     </div>
                   ) : overview ? (
-                    <dl className="grid grid-cols-3 gap-3">
-                      <div className="flex flex-col">
-                        <dt className="order-2 text-meta text-fg-subtle">issues</dt>
-                        <dd className="order-1 font-mono text-[20px] leading-tight tabular-nums text-fg">
-                          {overview.issueCount}
-                        </dd>
-                      </div>
-                      <div className="flex flex-col">
-                        <dt className="order-2 text-meta text-fg-subtle">signals</dt>
-                        <dd className="order-1 font-mono text-[20px] leading-tight tabular-nums text-fg">
-                          {overview.signalCount}
-                        </dd>
-                      </div>
-                      <div className="flex flex-col">
-                        <dt className="order-2 text-meta text-fg-subtle">accounts</dt>
-                        <dd className="order-1 font-mono text-[20px] leading-tight tabular-nums text-fg">
-                          {overview.accountCount}
-                        </dd>
-                      </div>
-                    </dl>
+                    <div className="flex flex-col gap-3">
+                      <dl className="grid grid-cols-3 gap-3">
+                        <div className="flex flex-col">
+                          <dt className="order-2 text-meta text-fg-subtle">issues</dt>
+                          <dd className="order-1 font-mono text-[20px] leading-tight tabular-nums text-fg">
+                            {overview.issueCount}
+                          </dd>
+                        </div>
+                        <div className="flex flex-col">
+                          <dt className="order-2 text-meta text-fg-subtle">signals</dt>
+                          <dd className="order-1 font-mono text-[20px] leading-tight tabular-nums text-fg">
+                            {overview.signalCount}
+                          </dd>
+                        </div>
+                        <div className="flex flex-col">
+                          <dt className="order-2 text-meta text-fg-subtle">accounts</dt>
+                          <dd className="order-1 font-mono text-[20px] leading-tight tabular-nums text-fg">
+                            {overview.accountCount}
+                          </dd>
+                        </div>
+                      </dl>
+                      {(() => {
+                        const activity = overview.activity ?? [];
+                        const weekSum = activity.slice(-7).reduce((sum, d) => sum + d.signals, 0);
+                        return (
+                          <div className="flex items-center gap-3">
+                            <div className="min-w-0 flex-1">
+                              <Sparkline
+                                values={activity.map((d) => d.signals)}
+                                height={24}
+                                label={`${project.name} signals over the last 14 days`}
+                              />
+                            </div>
+                            <span className="shrink-0 text-right text-meta text-fg-subtle">
+                              {weekSum > 0 ? (
+                                <>
+                                  <span className="font-mono tabular-nums">+{weekSum}</span> this week
+                                </>
+                              ) : (
+                                'quiet this week'
+                              )}
+                            </span>
+                          </div>
+                        );
+                      })()}
+                    </div>
                   ) : (
                     <div className="h-[46px] animate-progress-pulse rounded-md bg-surface-hover" aria-hidden="true" />
                   )}
@@ -495,9 +662,7 @@ export function HomeDashboard() {
                                     {issue.id}
                                   </MonoText>
                                   <span className="min-w-0 flex-1 truncate text-fg">{issue.title}</span>
-                                  <MonoText tone="muted" className="shrink-0 tabular-nums">
-                                    P {issue.priorityScore.toFixed(2)}
-                                  </MonoText>
+                                  <PriorityScore value={issue.priorityScore} className="shrink-0 text-meta" />
                                 </Link>
                               </li>
                             ))}

@@ -9,6 +9,7 @@ import type {
   ClusterConstraintsDoc,
   IngestChangeLogDoc,
   OpportunityCluster,
+  ProjectActivityDay,
   SignalUnit,
   SinceLastVisitSummary,
 } from "@/types/signalspec";
@@ -463,4 +464,36 @@ export function computeSinceLastVisit(params: {
     movedIssues,
     grownIssues,
   };
+}
+
+const MS_PER_DAY = 86_400_000;
+
+/** Buckets ingest changelog entries into the last `days` UTC dates, oldest first. */
+export function buildActivitySeries(
+  changelog: readonly IngestChangeLogDoc[],
+  now: Date,
+  days = 14,
+): ProjectActivityDay[] {
+  const count = Math.max(0, Math.floor(days));
+  const endDayMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const series: ProjectActivityDay[] = [];
+  const byDate = new Map<string, ProjectActivityDay>();
+
+  for (let i = count - 1; i >= 0; i--) {
+    const date = new Date(endDayMs - i * MS_PER_DAY).toISOString().slice(0, 10);
+    const bucket: ProjectActivityDay = { date, signals: 0, newIssues: 0 };
+    series.push(bucket);
+    byDate.set(date, bucket);
+  }
+
+  for (const entry of changelog) {
+    const bucket = byDate.get(entry.at.slice(0, 10));
+    if (!bucket) continue;
+    if (entry.kind !== "rebuild") {
+      bucket.signals += entry.newSignals;
+    }
+    bucket.newIssues += entry.newIssueIds.length;
+  }
+
+  return series;
 }

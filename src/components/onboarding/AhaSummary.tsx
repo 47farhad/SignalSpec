@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { ArrowRight } from 'lucide-react';
 import type { BillingStatus, ClusterScoreResult, OpportunityCluster, SignalType, SignalUnit } from '@/types/signalspec';
-import { Badge, Button, Card, MonoText, cn, type BadgeTone } from '@/components/ui';
+import { Badge, Button, Card, MonoText, PriorityScore, cn, type BadgeTone } from '@/components/ui';
 import { CreditMeter } from '@/components/billing/CreditMeter';
 import { openUpgrade } from '@/components/billing/openUpgrade';
 import { CitationChip } from '@/components/evidence/CitationChip';
@@ -107,9 +107,7 @@ export function AhaSummary({
               <span className="tabular-nums">{plural(topScore.effectiveAccountCount, 'account')}</span>
               {type && ` · ${TYPE_BADGES[type].label}`}
               {' · '}
-              <MonoText tone="muted" className="text-meta" title="Priority score">
-                P {topScore.priorityScore.toFixed(2)}
-              </MonoText>
+              <PriorityScore value={topScore.priorityScore} />
             </p>
             <Button variant="primary" onClick={openIssue}>
               Open issue

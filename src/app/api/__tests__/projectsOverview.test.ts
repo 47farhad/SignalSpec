@@ -153,6 +153,8 @@ describe('GET /api/projects/overview', () => {
     expect(ov.topIssues[0].rank).toBe(1);
     expect(ov.topIssues[0].priorityScore).toBeGreaterThan(0);
     expect(ov.sinceLastVisit).toBeNull();
+    expect(ov.activity).toHaveLength(14);
+    expect(ov.activity.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d.date))).toBe(true);
 
     // Read-only: must never advance the visit watermark.
     expect(visitSpy).not.toHaveBeenCalled();

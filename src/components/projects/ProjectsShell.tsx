@@ -225,7 +225,12 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
   return (
     <ProjectsContext.Provider value={value}>
       <div className="flex h-screen bg-canvas">
-        <aside className={cn('hidden shrink-0 overflow-y-auto border-r border-line bg-canvas lg:block', collapsed ? 'w-[52px]' : 'w-[248px]')}>
+        <aside
+          className={cn(
+            'hidden shrink-0 border-r border-line bg-canvas transition-[width] duration-150 ease-snappy lg:block',
+            collapsed ? 'w-14 overflow-hidden' : 'w-[248px] overflow-y-auto',
+          )}
+        >
           <ProjectsSidebar collapsed={collapsed} onToggleCollapsed={() => setCollapsed((v) => !v)} />
         </aside>
 

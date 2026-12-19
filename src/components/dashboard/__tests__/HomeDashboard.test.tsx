@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   AuthMeResponse,
+  ProjectActivityDay,
   ProjectDoc,
   ProjectOverview,
   ProjectsOverviewResponse,
@@ -59,6 +60,18 @@ const makeProject = (id: string, name: string, updatedAt: string, indexed = true
   updatedAt,
 });
 
+const makeActivity = (
+  overrides: Record<number, Partial<ProjectActivityDay>> = {},
+): ProjectActivityDay[] => {
+  const start = Date.UTC(2026, 11, 6);
+  return Array.from({ length: 14 }, (_, i) => ({
+    date: new Date(start + i * 86_400_000).toISOString().slice(0, 10),
+    signals: 0,
+    newIssues: 0,
+    ...overrides[i],
+  }));
+};
+
 const makeOverview = (
   projectId: string,
   overrides: Partial<ProjectOverview> = {},
@@ -81,6 +94,7 @@ const makeOverview = (
     { id: 'CL-02', title: 'SSO login loop', priorityScore: 2.1, rank: 2, signalCount: 8 },
   ],
   sinceLastVisit: null,
+  activity: makeActivity(),
   ...overrides,
 });
 
@@ -235,5 +249,50 @@ describe('HomeDashboard', () => {
     const homeLink = await screen.findByRole('link', { name: 'Home' });
     expect(homeLink).toHaveAttribute('href', '/projects');
     expect(homeLink).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('renders Pulse totals, Activity project filter, priority labels, and card sparkline captions', async () => {
+    const p1 = makeProject('p1', 'acme-web', '2026-02-01T00:00:00.000Z');
+    const p2 = makeProject('p2', 'billing-svc', '2026-02-10T00:00:00.000Z');
+
+    mockApi([p1, p2], {
+      overviews: [
+        makeOverview('p1', {
+          pendingCount: 2,
+          accountCount: 30,
+          activity: makeActivity({
+            10: { signals: 8, newIssues: 1 },
+            13: { signals: 4, newIssues: 1 },
+          }),
+        }),
+        makeOverview('p2', {
+          pendingCount: 0,
+          accountCount: 11,
+          activity: makeActivity(),
+        }),
+      ],
+      failed: [],
+    });
+
+    render(
+      <ProjectsShell>
+        <HomeDashboard />
+      </ProjectsShell>,
+    );
+
+    const pulse = await screen.findByRole('region', { name: 'Pulse' });
+    expect(await within(pulse).findByText('12')).toBeInTheDocument(); // signals 14d sum
+    expect(within(pulse).getByText('waiting to process')).toBeInTheDocument();
+    expect(within(pulse).getByText('accounts heard from')).toBeInTheDocument();
+    expect(within(pulse).getByText('41')).toBeInTheDocument();
+
+    const activity = screen.getByRole('region', { name: /Activity/ });
+    const filter = within(activity).getByRole('combobox', { name: 'Activity for' });
+    fireEvent.change(filter, { target: { value: 'p2' } });
+    expect(within(activity).getByText('No new feedback processed in the last 14 days.')).toBeInTheDocument();
+
+    // Project card sparkline captions
+    expect(screen.getByText('this week')).toBeInTheDocument();
+    expect(screen.getByText('quiet this week')).toBeInTheDocument();
   });
 });

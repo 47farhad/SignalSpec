@@ -1479,6 +1479,13 @@ export interface ProjectOverviewIssue {
     | { kind: "grew"; addedSignals: number };
 }
 
+/** One UTC day in the 14-day home dashboard activity series. */
+export interface ProjectActivityDay {
+  date: string;       // UTC 'YYYY-MM-DD'
+  signals: number;    // new signals processed that day
+  newIssues: number;  // issues first created that day
+}
+
 /** Condensed per-project stats for `GET /api/projects/overview`. */
 export interface ProjectOverview {
   projectId: string;
@@ -1497,6 +1504,8 @@ export interface ProjectOverview {
     grownCount: number;
     changedIssues: ProjectOverviewIssue[]; // up to 3, new first, then moved up, then grew
   } | null;               // null when no visit yet or no changes
+  /** Last 14 UTC days, oldest first, always exactly 14 entries (zeros when quiet). */
+  activity: ProjectActivityDay[];
 }
 
 export interface ProjectsOverviewResponse {

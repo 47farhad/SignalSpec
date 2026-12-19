@@ -7,5 +7,6 @@ export { SegmentedControl, type SegmentedControlProps, type SegmentedOption } fr
 export { ProgressBar, type ProgressBarProps, type ProgressTone } from './ProgressBar';
 export { Kbd } from './Kbd';
 export { MonoText, type MonoTextProps, type MonoTone } from './MonoText';
+export { PriorityScore, type PriorityScoreProps } from './PriorityScore';
 export { ModalShell, useDialogBehavior, type ModalShellProps } from './ModalShell';
 export { DrawerShell, type DrawerShellProps } from './DrawerShell';

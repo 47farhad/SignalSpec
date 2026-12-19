@@ -40,6 +40,7 @@ import {
 } from "@/lib/engine/deduper";
 import { getEffectiveSignal, rankClusters } from "@/lib/engine/scorer";
 import {
+  buildActivitySeries,
   computeRankMap,
   computeSinceLastVisit,
   emptyConstraints,
@@ -3370,6 +3371,12 @@ export async function getProjectOverview(
     };
   }
 
+  const changelog =
+    hydrated.workspace.ownerType === "demo"
+      ? []
+      : await listIngestChangeLog(projectId);
+  const activity = buildActivitySeries(changelog, new Date());
+
   return {
     projectId,
     issueCount: clusters.length,
@@ -3380,5 +3387,6 @@ export async function getProjectOverview(
     background: hydrated.background,
     topIssues,
     sinceLastVisit,
+    activity,
   };
 }

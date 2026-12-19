@@ -174,6 +174,9 @@ export function OpportunityQueuePane({
         emptyState
       ) : (
         <>
+          <div className="flex justify-end px-3" aria-hidden="true">
+            <span className="text-2xs text-fg-subtle">priority</span>
+          </div>
           <ol ref={listRef} className="flex flex-col gap-0.5 pb-2">
             {visibleClusters.map((score) => {
               const cluster = clustersById.get(score.clusterId);
