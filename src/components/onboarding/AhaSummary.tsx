@@ -3,30 +3,30 @@
 import { useRouter } from 'next/navigation';
 import { ArrowRight } from 'lucide-react';
 import type { BillingStatus, ClusterScoreResult, OpportunityCluster, SignalType, SignalUnit } from '@/types/signalspec';
-import { Badge, Button, Card, MonoText, PriorityScore, cn, type BadgeTone } from '@/components/ui';
+import { Badge, Button, Card, MonoText, cn, type BadgeTone } from '@/components/ui';
 import { CreditMeter } from '@/components/billing/CreditMeter';
 import { openUpgrade } from '@/components/billing/openUpgrade';
 import { CitationChip } from '@/components/evidence/CitationChip';
+import { SIGNAL_TYPE_META, SIGNAL_TYPE_ORDER } from '@/components/dashboard/signalTypes';
 import { splitRepoPath } from '@/components/projects/RepoChip';
+import { describeCluster } from '@/components/workspace/rankReason';
 
 const TOP_ISSUES = 3;
 const MAX_FILES = 2;
 
-/** Most severe first: also the tie-break for the dominant type. */
-const TYPE_BADGES: Record<SignalType, { label: string; tone: BadgeTone }> = {
-  churn_risk: { label: 'Churn risk', tone: 'warning' },
-  blocker: { label: 'Blocker', tone: 'warning' },
-  workflow_friction: { label: 'Workflow friction', tone: 'neutral' },
-  feature_request: { label: 'Feature request', tone: 'info' },
+const TYPE_TONES: Record<SignalType, BadgeTone> = {
+  churn_risk: 'warning',
+  blocker: 'warning',
+  workflow_friction: 'neutral',
+  feature_request: 'info',
 };
-const TYPE_ORDER = Object.keys(TYPE_BADGES) as SignalType[];
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const usable = (signal: SignalUnit | undefined): signal is SignalUnit => Boolean(signal?.verified && !signal.excluded);
 
 function dominantType(signals: SignalUnit[]): SignalType | null {
   const count = (type: SignalType) => signals.filter((s) => s.type === type).length;
-  const best = TYPE_ORDER.reduce((a, b) => (count(b) > count(a) ? b : a));
+  const best = SIGNAL_TYPE_ORDER.reduce((a, b) => (count(b) > count(a) ? b : a));
   return count(best) > 0 ? best : null;
 }
 
@@ -81,7 +81,6 @@ export function AhaSummary({
     if (!topScore || !topCluster) return null;
     const signals = topCluster.signalIds.map((id) => signalsById[id]).filter(usable);
     const quote = signals[0];
-    const type = dominantType(signals);
     const openIssue = () => router.push(`/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(topCluster.id)}`);
     return (
       <section aria-label="Start here" data-aha-issue={topCluster.id} className={className}>
@@ -103,12 +102,7 @@ export function AhaSummary({
             </figure>
           )}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <p className="text-meta text-fg-muted">
-              <span className="tabular-nums">{plural(topScore.effectiveAccountCount, 'account')}</span>
-              {type && ` · ${TYPE_BADGES[type].label}`}
-              {' · '}
-              <PriorityScore value={topScore.priorityScore} />
-            </p>
+            <p className="text-meta tabular-nums text-fg-muted">{describeCluster(topScore)}</p>
             <Button variant="primary" onClick={openIssue}>
               Open issue
               <ArrowRight className="size-3.5" aria-hidden="true" />
@@ -159,7 +153,7 @@ export function AhaSummary({
 
                 <div className="flex flex-wrap items-center gap-2 pl-9 text-meta text-fg-muted">
                   <span className="tabular-nums">{plural(score.effectiveAccountCount, 'customer')}</span>
-                  {type && <Badge tone={TYPE_BADGES[type].tone}>{TYPE_BADGES[type].label}</Badge>}
+                  {type && <Badge tone={TYPE_TONES[type]}>{SIGNAL_TYPE_META[type].label}</Badge>}
                 </div>
 
                 {quote && (

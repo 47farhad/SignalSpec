@@ -7,9 +7,9 @@ import { useInView } from './Motion';
 type Lens = 'growth' | 'retention' | 'quick';
 
 const LENSES = [
-  { value: 'growth', label: 'Growth' },
-  { value: 'retention', label: 'Retention' },
-  { value: 'quick', label: 'Quick wins' },
+  { value: 'growth', label: 'Best value' },
+  { value: 'retention', label: 'Biggest pain' },
+  { value: 'quick', label: 'Quick fixes' },
 ] as const;
 
 const ISSUES: { title: string; asks: number; score: Record<Lens, number> }[] = [
@@ -43,7 +43,7 @@ export function LensDemo() {
 
   return (
     <div ref={ref} className="rounded-paper bg-surface p-4 shadow-raised sm:p-5">
-      <SegmentedControl options={LENSES} value={lens} onChange={choose} aria-label="What matters most right now" />
+      <SegmentedControl options={LENSES} value={lens} onChange={choose} aria-label="What should we fix first?" />
       {/* Rows keep DOM order and slide by transform, so the move animates. */}
       <ol className="relative mt-4" style={{ height: ROW * ISSUES.length }}>
         {ISSUES.map((issue) => {

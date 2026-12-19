@@ -222,10 +222,79 @@ describe("scorer.ts — Stage 3 Deterministic Prioritization, Effort & Mutations
 
       const res = scoreCluster(cluster, signals, "balanced");
       expect(res.effectiveAccountCount).toBe(2);
+      expect(res.enterpriseAccountCount).toBe(1);
+      // Author bucket counted once under most severe type (fixed order, not lens-dependent)
+      expect(res.accountsBySeverity).toEqual({
+        churn_risk: 1,
+        blocker: 1,
+        workflow_friction: 0,
+        feature_request: 0,
+      });
       // loud@acme.com: 3.0 * 1.5 = 4.5; other@startup.io: 2.5 * 1.0 = 2.5 => sum = 7.0
       expect(res.weightedImpactSum).toBe(7.0);
       expect(res.effort.score).toBe(1.0);
       expect(res.priorityScore).toBe(7.0);
+    });
+
+    it("ranks enterprise-heavy issues higher under key_accounts using segmentWeights (3.0 / 1.0) and keeps accountsBySeverity lens-independent", () => {
+      const signals: SignalUnit[] = [
+        makeSignal({
+          id: "S-ENT1",
+          authorId: "ent@acme.com",
+          type: "blocker",
+          segment: "enterprise",
+        }),
+        makeSignal({
+          id: "S-ENT2",
+          authorId: "ent@acme.com",
+          type: "feature_request",
+          segment: "default",
+        }),
+        makeSignal({
+          id: "S-DEF1",
+          authorId: "d1@startup.io",
+          type: "blocker",
+          segment: "default",
+        }),
+        makeSignal({
+          id: "S-DEF2",
+          authorId: "d2@startup.io",
+          type: "blocker",
+          segment: "default",
+        }),
+      ];
+
+      const entCluster = makeCluster({
+        id: "CL-ENT",
+        signalIds: ["S-ENT1", "S-ENT2"],
+        mappedModules: ["src/components/A.tsx"], // E = 1.0
+      });
+      const defCluster = makeCluster({
+        id: "CL-DEF",
+        signalIds: ["S-DEF1", "S-DEF2"],
+        mappedModules: ["src/components/B.tsx"], // E = 1.0
+      });
+
+      // balanced: CL-DEF = 2 * 2.5 = 5.0 > CL-ENT = 1 * 2.5 * 1.5 = 3.75
+      const balanced = rankClusters([entCluster, defCluster], signals, "balanced");
+      expect(balanced[0].clusterId).toBe("CL-DEF");
+
+      // key_accounts: CL-ENT = 1 * 2.5 * 3.0 = 7.5 > CL-DEF = 2 * 2.5 * 1.0 = 5.0
+      const keyAccounts = rankClusters([entCluster, defCluster], signals, "key_accounts");
+      expect(keyAccounts[0].clusterId).toBe("CL-ENT");
+      expect(keyAccounts[0].weightedImpactSum).toBe(7.5);
+      expect(keyAccounts[0].priorityScore).toBe(7.5);
+      expect(keyAccounts[0].enterpriseAccountCount).toBe(1);
+
+      // accountsBySeverity is identical across lenses
+      const entBalanced = balanced.find((r) => r.clusterId === "CL-ENT")!;
+      expect(keyAccounts[0].accountsBySeverity).toEqual(entBalanced.accountsBySeverity);
+      expect(keyAccounts[0].accountsBySeverity).toEqual({
+        churn_risk: 0,
+        blocker: 1,
+        workflow_friction: 0,
+        feature_request: 0,
+      });
     });
 
     it("ignores effort under stop_churn (alpha = 0) and uses verifiedEffort (E1) when present", () => {

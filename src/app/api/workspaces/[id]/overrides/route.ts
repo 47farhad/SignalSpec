@@ -60,7 +60,7 @@ const SpecSelectionPatchSchema = z.object({
 });
 
 const WorkspaceOverridesPatchSchema = z.object({
-  activeLens: z.enum(["balanced", "stop_churn", "quick_wins"]).optional(),
+  activeLens: z.enum(["balanced", "stop_churn", "quick_wins", "key_accounts"]).optional(),
   signalOverrides: z.record(z.string(), SignalUserOverridesSchema).optional(),
   clusterMutations: z.array(ClusterMutationSchema).max(50).optional(),
   specSelections: z.record(z.string(), SpecSelectionPatchSchema).optional(),

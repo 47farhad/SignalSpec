@@ -22,7 +22,7 @@ describe('PriorityScore', () => {
     expect(screen.getByText('1.23')).toBeInTheDocument();
     expect(
       screen.getByTitle(
-        'Priority score (Quick Wins lens): weighted customer demand ÷ estimated effort. Higher means fix sooner.',
+        'Priority score (Quick Wins focus): weighted customer demand ÷ estimated effort. Higher means fix sooner.',
       ),
     ).toBeInTheDocument();
   });

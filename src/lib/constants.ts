@@ -54,25 +54,26 @@ export const PROJECT_LIMITS = {
 // 2. Stage 3 — Deterministic Prioritization & Effort Constants
 // ============================================================================
 
-/** Canonical display order for the Strategy Lens segmented switcher. */
+/** Canonical display order for the Focus selector. */
 export const STRATEGY_LENS_ORDER: readonly StrategyLens[] = [
   "balanced",
   "stop_churn",
   "quick_wins",
+  "key_accounts",
 ] as const;
 
 /**
- * Exact deterministic Strategy Lens weights and effort exponents (Stage 3).
+ * Exact deterministic Focus (Strategy Lens) weights and effort exponents (Stage 3).
  *
- * Formula: Priority Score = Sum(w_type^(L) * w_segment) / (E ^ alpha_L)
+ * Formula: Priority Score = Sum(w_type^(L) * w_segment^(L)) / (E ^ alpha_L)
  */
 export const STRATEGY_LENS_CONFIG: Readonly<
   Record<StrategyLens, StrategyLensConfig>
 > = {
   balanced: {
     id: "balanced",
-    label: "Balanced",
-    description: "Default mix of customer impact and engineering effort.",
+    label: "Best value",
+    description: "The most customer pain relieved for the effort.",
     effortExponent: 0.5,
     typeWeights: {
       churn_risk: 3.0,
@@ -81,10 +82,11 @@ export const STRATEGY_LENS_CONFIG: Readonly<
       feature_request: 1.0,
     },
   },
+  // Legacy id; user-facing name is "Biggest pain".
   stop_churn: {
     id: "stop_churn",
-    label: "Stop Churn",
-    description: "Ignores effort; aggressively surfaces churn risks & blockers.",
+    label: "Biggest pain",
+    description: "The most severe, most widespread pain points, whatever the effort.",
     effortExponent: 0.0,
     typeWeights: {
       churn_risk: 5.0,
@@ -95,14 +97,30 @@ export const STRATEGY_LENS_CONFIG: Readonly<
   },
   quick_wins: {
     id: "quick_wins",
-    label: "Quick Wins",
-    description: "Heavily penalizes high-blast-radius work to favor fast ships.",
+    label: "Quick fixes",
+    description: "Small, low-risk fixes that still help customers.",
     effortExponent: 1.5,
     typeWeights: {
       churn_risk: 3.0,
       blocker: 2.5,
       workflow_friction: 1.5,
       feature_request: 1.0,
+    },
+  },
+  key_accounts: {
+    id: "key_accounts",
+    label: "Key accounts",
+    description: "Pain points from your enterprise customers first.",
+    effortExponent: 0.5,
+    typeWeights: {
+      churn_risk: 3.0,
+      blocker: 2.5,
+      workflow_friction: 1.5,
+      feature_request: 1.0,
+    },
+    segmentWeights: {
+      enterprise: 3.0,
+      default: 1.0,
     },
   },
 } as const;

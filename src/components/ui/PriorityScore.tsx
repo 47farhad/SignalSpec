@@ -11,7 +11,7 @@ export interface PriorityScoreProps {
 export function PriorityScore({ value, size = 'sm', lensLabel, className }: PriorityScoreProps) {
   const formatted = value.toFixed(2);
   const title = lensLabel
-    ? `Priority score (${lensLabel} lens): weighted customer demand ÷ estimated effort. Higher means fix sooner.`
+    ? `Priority score (${lensLabel} focus): weighted customer demand ÷ estimated effort. Higher means fix sooner.`
     : 'Priority score: weighted customer demand ÷ estimated effort. Higher means fix sooner.';
 
   if (size === 'lg') {

@@ -848,6 +848,18 @@ describe("Compliance Domain 5 — Exact Deterministic Math, Isomorphism & Zero B
       feature_request: 1.0,
     });
 
+    expect(STRATEGY_LENS_CONFIG.key_accounts.effortExponent).toBe(0.5);
+    expect(STRATEGY_LENS_CONFIG.key_accounts.typeWeights).toEqual({
+      churn_risk: 3.0,
+      blocker: 2.5,
+      workflow_friction: 1.5,
+      feature_request: 1.0,
+    });
+    expect(STRATEGY_LENS_CONFIG.key_accounts.segmentWeights).toEqual({
+      enterprise: 3.0,
+      default: 1.0,
+    });
+
     // 2. Segment weights
     expect(SEGMENT_WEIGHTS).toEqual({ enterprise: 1.5, default: 1.0 });
 
@@ -995,6 +1007,18 @@ describe("Compliance Domain 5 — Exact Deterministic Math, Isomorphism & Zero B
     const quickWinsScore = scoreCluster(cluster, signals, "quick_wins");
     expect(quickWinsScore.weightedImpactSum).toBe(7.0);
     expect(quickWinsScore.priorityScore).toBe(0.875);
+
+    // key_accounts: (3.0 * 3.0 + 2.5 * 1.0) / 4^0.5 = 11.5 / 2.0 = 5.75
+    const keyAccountsScore = scoreCluster(cluster, signals, "key_accounts");
+    expect(keyAccountsScore.weightedImpactSum).toBe(11.5);
+    expect(keyAccountsScore.priorityScore).toBe(5.75);
+    expect(keyAccountsScore.enterpriseAccountCount).toBe(1);
+    expect(keyAccountsScore.accountsBySeverity).toEqual({
+      churn_risk: 1,
+      blocker: 1,
+      workflow_friction: 0,
+      feature_request: 0,
+    });
   });
 
   it("computes exact Agent Readiness breakdown 25 + 20 + 40 + 15 = 100%", () => {

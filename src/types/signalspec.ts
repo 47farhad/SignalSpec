@@ -20,7 +20,11 @@ export type RepoSource = "public" | "oauth" | "local";
 export type OwnerType = "github" | "anon" | "demo";
 
 /** Deterministic prioritization lens selectable instantaneously on the client. */
-export type StrategyLens = "balanced" | "stop_churn" | "quick_wins";
+export type StrategyLens =
+  | "balanced"
+  | "stop_churn"
+  | "quick_wins"
+  | "key_accounts";
 
 /** Discrete customer signal severity/intent category extracted in Stage 1. */
 export type SignalType =
@@ -375,6 +379,10 @@ export interface ClusterScoreResult {
   weightedImpactSum: number;
   /** Effective count of deduplicated accounts contributing to the score. */
   effectiveAccountCount: number;
+  /** Deduplicated accounts counted once under their most severe type (fixed order, not lens-dependent). */
+  accountsBySeverity: Record<SignalType, number>;
+  /** Deduplicated accounts with any `enterprise` signal in the cluster. */
+  enterpriseAccountCount: number;
   /** Effort breakdown (verified E1 when present, otherwise provisional E0). */
   effort: EffortBreakdown;
   /** 1-based rank among all scored clusters under this lens. */
@@ -1090,6 +1098,8 @@ export interface StrategyLensConfig {
   readonly effortExponent: number;
   /** Signal type severity weights under this Strategy Lens. */
   readonly typeWeights: Readonly<Record<SignalType, number>>;
+  /** Optional per-lens account segment multipliers (falls back to global `SEGMENT_WEIGHTS`). */
+  readonly segmentWeights?: Readonly<Record<SignalSegment, number>>;
 }
 
 /** Default fast/deep model tier configuration for a supported BYOK provider. */

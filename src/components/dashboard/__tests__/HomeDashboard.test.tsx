@@ -308,8 +308,8 @@ describe('HomeDashboard', () => {
 
     // What customers say mix card
     const mix = screen.getByRole('region', { name: /What customers say/ });
-    expect(within(mix).getByText('Churn risk')).toBeInTheDocument();
-    expect(within(mix).getByText('Blocker')).toBeInTheDocument();
+    expect(within(mix).getByText('Critical')).toBeInTheDocument();
+    expect(within(mix).getByText('Blocked')).toBeInTheDocument();
     expect(within(mix).getByText(/from enterprise accounts/)).toBeInTheDocument();
 
     // Recent feed

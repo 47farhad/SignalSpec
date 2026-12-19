@@ -4,4 +4,6 @@ export { OpportunityQueuePane, type OpportunityQueuePaneProps } from './Opportun
 export { SolutionOptionsComparison, type SolutionOptionsComparisonProps } from './SolutionOptionsComparison';
 export { InteractiveSpecCompiler, type InteractiveSpecCompilerProps } from './InteractiveSpecCompiler';
 export { StrategyLensSwitcher, type StrategyLensSwitcherProps } from './StrategyLensSwitcher';
+export { ImpactMap, type ImpactMapProps } from './ImpactMap';
+export { describeCluster, fixSizeLabel, rankMoveReason } from './rankReason';
 export { SSEProgressRail, type SSEProgressRailProps } from './SSEProgressRail';

@@ -22,7 +22,7 @@ const CreateProjectSchema = z.object({
     .array(ProjectRepoInputSchema)
     .max(PROJECT_LIMITS.MAX_REPOS_PER_PROJECT * 2)
     .optional(),
-  activeLens: z.enum(["balanced", "stop_churn", "quick_wins"]).optional(),
+  activeLens: z.enum(["balanced", "stop_churn", "quick_wins", "key_accounts"]).optional(),
 });
 
 export async function GET(req: NextRequest): Promise<NextResponse> {

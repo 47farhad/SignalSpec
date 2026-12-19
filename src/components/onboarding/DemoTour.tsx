@@ -50,7 +50,7 @@ export function DemoTour({ topClusterId, issueCount, quoteCount, onSelectRecomme
   const copy = [
     {
       title: 'The loudest problem, ranked',
-      body: `${quoteCount} messages from real customers became ${issueCount} issues. This one costs you the most users, and every quote links back to who said it.`,
+      body: `${quoteCount} messages from real customers became ${issueCount} issues. This one hurts the most customers, and every quote links back to who said it.`,
     },
     {
       title: 'Pick an approach',

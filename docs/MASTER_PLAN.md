@@ -185,14 +185,15 @@ Exact formula (NEVER hallucinated by an LLM):
 $$\text{Priority Score} = \frac{\sum_{i=1}^{N} \left(w_{\text{type}, i}^{(L)} \cdot w_{\text{segment}, i}\right)}{E^{\alpha_L}}$$
 
 - **$N$ & Author Dedup Tie-Breaker:** Group verified, non-excluded signals in the cluster by `authorId` (when non-null; otherwise treat each Jaccard-deduped signal as unique). If one `authorId` has multiple signals in the same cluster, count them **once** using their **highest severity weight** under lens $L$ and `enterprise` multiplier if any of their signals is `enterprise`.
-- **$w_{\text{segment}, i}$:** `enterprise = 1.5`, `default = 1.0`.
-- **Strategy Lenses ($L$):**
+- **$w_{\text{segment}, i}^{(L)}$:** default `enterprise = 1.5`, `default = 1.0` (overridden by `key_accounts`: `enterprise = 3.0`, `default = 1.0`).
+- **Focuses / Strategy Lenses ($L$):**
 
-| Lens | $\alpha_L$ | `churn_risk` | `blocker` | `workflow_friction` | `feature_request` | Intent |
-| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| `balanced` | `0.5` | `3.0` | `2.5` | `1.5` | `1.0` | Default mix of impact and effort. |
-| `stop_churn` | `0.0` | `5.0` | `3.5` | `1.0` | `0.25` | Ignores effort; aggressively surfaces churn & blockers. |
-| `quick_wins` | `1.5` | `3.0` | `2.5` | `1.5` | `1.0` | Heavily penalizes high-blast-radius work. |
+| Lens id | User-facing name | $\alpha_L$ | `churn_risk` | `blocker` | `workflow_friction` | `feature_request` | Segment weights | Intent |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `balanced` | Best value | `0.5` | `3.0` | `2.5` | `1.5` | `1.0` | `1.5 / 1.0` | The most customer pain relieved for the effort. |
+| `stop_churn` *(legacy id)* | Biggest pain | `0.0` | `5.0` | `3.5` | `1.0` | `0.25` | `1.5 / 1.0` | The most severe, most widespread pain points, whatever the effort. |
+| `quick_wins` | Quick fixes | `1.5` | `3.0` | `2.5` | `1.5` | `1.0` | `1.5 / 1.0` | Small, low-risk fixes that still help customers. |
+| `key_accounts` | Key accounts | `0.5` | `3.0` | `2.5` | `1.5` | `1.0` | `3.0 / 1.0` | Pain points from your enterprise customers first. |
 
 - **Two-Stage Effort / Blast Radius ($E \in [1.0, 5.0]$):**
   1. **Provisional Effort ($E_0$, badged `Est.`):** Base from unique mapped module count (`1–2 -> 1.0`, `3–4 -> 1.5`, `5–6 -> 2.0`, `7+ -> 2.5`) + `1.5` if intersecting Schema/DB paths + `1.0` if intersecting Auth/Billing/Middleware + `0.5` if spanning Frontend & Backend. Clamped to $[1.0, 5.0]$.

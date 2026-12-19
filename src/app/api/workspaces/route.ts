@@ -20,7 +20,7 @@ const CreateWorkspaceSchema = z.object({
   repoSource: z.enum(["public", "oauth", "local"]),
   repoFullName: z.string().trim().min(1).max(200).optional(),
   repoUrl: z.string().trim().min(1).max(300).optional(),
-  activeLens: z.enum(["balanced", "stop_churn", "quick_wins"]).optional(),
+  activeLens: z.enum(["balanced", "stop_churn", "quick_wins", "key_accounts"]).optional(),
 });
 
 export async function POST(req: NextRequest): Promise<NextResponse> {

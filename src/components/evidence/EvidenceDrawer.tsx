@@ -13,6 +13,7 @@ import type {
 } from '@/types/signalspec';
 import { getEffectiveSignal, mergeRepoManifests } from '@/lib/engine';
 import { Badge, Button, DrawerShell, Input, MonoText, SegmentedControl, cn } from '@/components/ui';
+import { SIGNAL_TYPE_META, SIGNAL_TYPE_ORDER } from '@/components/dashboard/signalTypes';
 import { RepoChip, modulePathKey, splitRepoPath } from '@/components/projects/RepoChip';
 
 export interface EvidenceDrawerProps {
@@ -33,12 +34,9 @@ export interface EvidenceDrawerProps {
 
 type Scope = 'cluster' | 'all' | 'quarantined';
 
-const SIGNAL_TYPES: readonly { value: SignalType; label: string }[] = [
-  { value: 'churn_risk', label: 'Churn risk' },
-  { value: 'blocker', label: 'Blocker' },
-  { value: 'workflow_friction', label: 'Workflow friction' },
-  { value: 'feature_request', label: 'Feature request' },
-];
+const SIGNAL_TYPES: readonly { value: SignalType; label: string }[] = SIGNAL_TYPE_ORDER.map(
+  (value) => ({ value, label: SIGNAL_TYPE_META[value].label }),
+);
 
 const RELATIONS: readonly { value: CapabilityRelation; label: string }[] = [
   { value: 'bug_in_existing_flow', label: 'Bug in existing flow' },

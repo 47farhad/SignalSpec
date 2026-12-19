@@ -2,6 +2,7 @@ import type { ProjectSignalMix, SignalType } from '@/types/signalspec';
 
 export interface SignalTypeMeta {
   label: string;
+  description: string;
   barClass: string;
   textClass: string;
 }
@@ -15,22 +16,26 @@ export const SIGNAL_TYPE_ORDER: readonly SignalType[] = [
 
 export const SIGNAL_TYPE_META: Record<SignalType, SignalTypeMeta> = {
   churn_risk: {
-    label: 'Churn risk',
+    label: 'Critical',
+    description: 'The customer describes the problem as severe enough to stop using the product.',
     barClass: 'bg-danger-solid',
     textClass: 'text-danger',
   },
   blocker: {
-    label: 'Blocker',
+    label: 'Blocked',
+    description: "The customer can't complete a task.",
     barClass: 'bg-warning-solid',
     textClass: 'text-warning',
   },
   workflow_friction: {
-    label: 'Workflow friction',
+    label: 'Friction',
+    description: 'The task works but is slow or painful.',
     barClass: 'bg-info-solid',
     textClass: 'text-info',
   },
   feature_request: {
-    label: 'Feature request',
+    label: 'Request',
+    description: 'The customer asks for something new.',
     barClass: 'bg-fg-faint',
     textClass: 'text-fg-subtle',
   },

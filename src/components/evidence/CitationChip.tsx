@@ -3,6 +3,7 @@
 import { useId, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { SignalType, SignalUnit } from '@/types/signalspec';
 import { getEffectiveSignal } from '@/lib/engine';
+import { SIGNAL_TYPE_META } from '@/components/dashboard/signalTypes';
 import { Badge, MonoText, cn } from '@/components/ui';
 
 /** Signal-type dots (non-text marks, 3:1 rule): churn → danger, blocker → warning, friction → faint, request → info. */
@@ -11,13 +12,6 @@ const TYPE_DOTS: Record<SignalType, string> = {
   blocker: 'bg-warning-solid',
   workflow_friction: 'bg-fg-faint',
   feature_request: 'bg-info-solid',
-};
-
-const TYPE_LABELS: Record<SignalType, string> = {
-  churn_risk: 'Churn risk',
-  blocker: 'Blocker',
-  workflow_friction: 'Workflow friction',
-  feature_request: 'Feature request',
 };
 
 export interface CitationChipProps {
@@ -93,7 +87,7 @@ export function CitationChip({ signalId, signal, onSelect, className }: Citation
             <span className="flex flex-wrap items-center gap-1.5">
               <Badge tone="neutral">
                 <span aria-hidden="true" className={cn('size-[5px] rounded-full', TYPE_DOTS[effective.type])} />
-                {TYPE_LABELS[effective.type]}
+                {SIGNAL_TYPE_META[effective.type].label}
               </Badge>
               {effective.segment === 'enterprise' && <Badge tone="neutral">Enterprise</Badge>}
               <MonoText tone="subtle" className="ml-auto">

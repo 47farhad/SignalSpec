@@ -79,14 +79,28 @@ const queueItem = (clusterId: string) => {
   return item;
 };
 const queueOrder = () => Array.from(queue().querySelectorAll<HTMLElement>('li[data-cluster-id]')).map((li) => li.dataset.clusterId);
-const rankOf = (clusterId: string) => within(queueItem(clusterId)).getByText(/^#\d+$/).textContent;
-const priorityOf = (clusterId: string) => within(queueItem(clusterId)).getByText(/^\d+\.\d{2}$/).textContent;
-const effortOf = (clusterId: string) => within(queueItem(clusterId)).getAllByText(/^Est\. E0 /).map((el) => el.textContent);
+const rankOf = (clusterId: string) => within(queueItem(clusterId)).getByRole('button', { name: /^How is #\d+ ranked\?$/ }).textContent;
+const priorityOf = (clusterId: string) => {
+  const rankBtn = within(queueItem(clusterId)).getByRole('button', { name: /^How is #\d+ ranked\?$/ });
+  fireEvent.click(rankBtn);
+  const dialog = within(queueItem(clusterId)).getByRole('dialog', { name: /^Why #\d+ for / });
+  const scoreText = dialog.textContent ?? '';
+  const match = /=\s*(\d+\.\d{2})/.exec(scoreText);
+  if (!match) throw new Error(`Could not find score in popover: ${scoreText}`);
+  fireEvent.keyDown(window, { key: 'Escape' });
+  return match[1]!;
+};
+const overrideEffortOf = (clusterId: string) => within(queueItem(clusterId)).getByText(/^Est\. E0 /).textContent;
 const selectCluster = (clusterId: string) => fireEvent.click(within(queueItem(clusterId)).getByRole('heading', { level: 3 }));
 const goToStep = (label: 'Issue' | 'Approach' | 'Decisions' | 'Ship') =>
   fireEvent.click(within(screen.getByRole('navigation', { name: 'Project steps' })).getByRole('button', { name: label }));
 const backToIssues = () => act(() => route.set({}));
-const lensRadio = (name: RegExp) => within(screen.getByRole('radiogroup', { name: 'Strategy lens' })).getByRole('radio', { name });
+const focusTrigger = () => screen.getByRole('button', { name: /^Ranking focus:/ });
+const selectFocus = (name: RegExp) => {
+  fireEvent.click(focusTrigger());
+  const menu = screen.getByRole('menu', { name: 'Ranking focus' });
+  fireEvent.click(within(menu).getByRole('menuitemradio', { name }));
+};
 
 /** Expected per-cluster score straight from the deterministic engine (same inputs the workspace store feeds it). */
 function engineScore(
@@ -106,58 +120,84 @@ function engineScore(
 // 1 · Zero-latency strategy lens re-ranking
 // ---------------------------------------------------------------------------
 
-describe('strategy lens re-ranking', () => {
-  it('starts on Balanced with CL-03 ranked #1', async () => {
+describe('ranking focus re-ranking', () => {
+  it('starts on Best value with CL-03 ranked #1 and hides raw scores and formulas from rows', async () => {
     await mountShell(undefined, null);
-    expect(lensRadio(/Balanced/)).toBeChecked();
+    expect(focusTrigger()).toHaveAttribute('aria-label', 'Ranking focus: Best value');
     expect(queueOrder()[0]).toBe('CL-03');
     expect(rankOf('CL-03')).toBe('#1');
     expect(screen.getByText('4 issues')).toBeInTheDocument();
+    expect(queue().textContent).not.toMatch(/α=|Stop Churn|churn/i);
+    expect(within(queue()).queryByText('priority')).not.toBeInTheDocument();
   });
 
-  it('re-ranks instantly on click and on the 1 / 2 / 3 shortcuts with zero extra network calls', async () => {
+  it('re-ranks instantly via Focus menu and 1 / 2 / 3 / 4 shortcuts with zero extra network calls', async () => {
     await mountShell(undefined, null);
     const callsAfterMount = fetchMock.mock.calls.length;
     const selectedTitle = screen.getByRole('heading', { level: 1 }).textContent;
 
-    fireEvent.click(lensRadio(/Stop Churn/));
-    expect(lensRadio(/Stop Churn/)).toBeChecked();
+    selectFocus(/Biggest pain/);
+    expect(focusTrigger()).toHaveAttribute('aria-label', 'Ranking focus: Biggest pain');
     expect(queueOrder()[0]).toBe('CL-01');
     expect(rankOf('CL-01')).toBe('#1');
+    expect(within(queueItem('CL-01')).getByText(/critical\/blocked count more|effort no longer counts/)).toBeInTheDocument();
 
     press('1');
-    expect(lensRadio(/Balanced/)).toBeChecked();
+    expect(focusTrigger()).toHaveAttribute('aria-label', 'Ranking focus: Best value');
     expect(queueOrder()[0]).toBe('CL-03');
 
     press('2');
-    expect(lensRadio(/Stop Churn/)).toBeChecked();
+    expect(focusTrigger()).toHaveAttribute('aria-label', 'Ranking focus: Biggest pain');
     expect(queueOrder()[0]).toBe('CL-01');
     expect(rankOf('CL-01')).toBe('#1');
 
     press('3');
-    expect(lensRadio(/Quick Wins/)).toBeChecked();
+    expect(focusTrigger()).toHaveAttribute('aria-label', 'Ranking focus: Quick fixes');
     expect(queueOrder()[0]).toBe('CL-02');
     expect(rankOf('CL-02')).toBe('#1');
 
-    // Rendered ranks mirror the engine ordering for the active lens.
-    const expected = rankClusters(
+    press('4');
+    expect(focusTrigger()).toHaveAttribute('aria-label', 'Ranking focus: Key accounts');
+    const keyAccountsExpected = rankClusters(
       createDemoDubWorkspaceSnapshot().latestRun!.clusters,
       deduplicateSignals(createDemoDubWorkspaceSnapshot().latestRun!.signalUnits).signals,
-      'quick_wins',
+      'key_accounts',
     ).map((r) => r.clusterId);
-    expect(queueOrder()).toEqual(expected);
+    expect(queueOrder()).toEqual(keyAccountsExpected);
 
-    // Lens switches never touch the network or change the project heading.
+    // Focus switches never touch the network or change the project heading.
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(selectedTitle);
     expect(fetchMock.mock.calls).toHaveLength(callsAfterMount);
     expect(fetchMock.mock.calls.every(([url]) => String(url) === '/api/auth/me')).toBe(true);
   });
 
-  it('ignores lens shortcuts while typing in a field', async () => {
+  it('supports Focus menu keyboard navigation and returns focus on Escape', async () => {
+    await mountShell(undefined, null);
+    fireEvent.click(focusTrigger());
+    const menu = screen.getByRole('menu', { name: 'Ranking focus' });
+    const items = within(menu).getAllByRole('menuitemradio');
+    expect(items[0]).toHaveFocus();
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(items[1]).toHaveFocus();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('menu', { name: 'Ranking focus' })).not.toBeInTheDocument();
+    expect(focusTrigger()).toHaveFocus();
+  });
+
+  it('toggles between List and Map views and selects an issue from the map', async () => {
+    await mountShell(undefined, null);
+    const viewGroup = screen.getByRole('radiogroup', { name: 'Issue view' });
+    fireEvent.click(within(viewGroup).getByRole('radio', { name: 'Map' }));
+    const map = screen.getByRole('group', { name: 'Impact vs effort map' });
+    fireEvent.click(within(map).getByRole('button', { name: /^#1 / }));
+    expect(route.push).toHaveBeenCalledWith('/projects/demo-dub/issues/CL-03');
+  });
+
+  it('ignores focus shortcuts while typing in a field', async () => {
     await mountShell(undefined, null);
     fireEvent.click(within(queueItem('CL-02')).getByRole('button', { name: /Edit \/ Override/ }));
     fireEvent.keyDown(screen.getByLabelText('Add module path'), { key: '3' });
-    expect(lensRadio(/Balanced/)).toBeChecked();
+    expect(focusTrigger()).toHaveAttribute('aria-label', 'Ranking focus: Best value');
   });
 });
 
@@ -176,11 +216,11 @@ describe('cluster overrides', () => {
   it('recomputes provisional E0 and priority live when a schema module is added, then restores on removal', async () => {
     await mountShell(undefined, null);
     const baseline = engineScore('CL-02');
-    const before = { effort: effortOf('CL-02'), priority: priorityOf('CL-02') };
-    expect(before.effort).toEqual([`Est. E0 ${baseline.effort.score.toFixed(1)}`]);
+    const before = { priority: priorityOf('CL-02') };
     expect(before.priority).toBe(baseline.priorityScore.toFixed(2));
 
     const card = openOverride('CL-02');
+    expect(overrideEffortOf('CL-02')).toBe(`Est. E0 ${baseline.effort.score.toFixed(1)}`);
     fireEvent.change(within(card).getByLabelText('Add module path'), { target: { value: SCHEMA_PATH } });
     fireEvent.click(within(card).getByRole('button', { name: 'Add' }));
 
@@ -192,13 +232,12 @@ describe('cluster overrides', () => {
     const expected = engineScore('CL-02', { mutations: [mutation] });
     expect(expected.effort.score).toBeGreaterThan(baseline.effort.score);
     expect(within(card).getByLabelText(`Remove ${SCHEMA_PATH}`)).toBeInTheDocument();
-    // Card header badge and the open override panel both show the new live E0.
-    expect(effortOf('CL-02')).toEqual([`Est. E0 ${expected.effort.score.toFixed(1)}`, `Est. E0 ${expected.effort.score.toFixed(1)}`]);
+    expect(overrideEffortOf('CL-02')).toBe(`Est. E0 ${expected.effort.score.toFixed(1)}`);
     expect(priorityOf('CL-02')).toBe(expected.priorityScore.toFixed(2));
     expect(priorityOf('CL-02')).not.toBe(before.priority);
 
     fireEvent.click(within(card).getByLabelText(`Remove ${SCHEMA_PATH}`));
-    expect(effortOf('CL-02')).toEqual([`Est. E0 ${baseline.effort.score.toFixed(1)}`, `Est. E0 ${baseline.effort.score.toFixed(1)}`]);
+    expect(overrideEffortOf('CL-02')).toBe(`Est. E0 ${baseline.effort.score.toFixed(1)}`);
     expect(priorityOf('CL-02')).toBe(before.priority);
   });
 
@@ -207,10 +246,10 @@ describe('cluster overrides', () => {
     const original = createDemoDubWorkspaceSnapshot().latestRun!.clusters[1].mappedModules;
     const card = openOverride('CL-02');
     fireEvent.click(within(card).getByLabelText(`Remove ${original[0]}`));
-    expect(effortOf('CL-02')[0]).toBe(`Est. E0 ${computeProvisionalEffort(original.slice(1)).score.toFixed(1)}`);
+    expect(overrideEffortOf('CL-02')).toBe(`Est. E0 ${computeProvisionalEffort(original.slice(1)).score.toFixed(1)}`);
     fireEvent.click(within(card).getByLabelText(`Remove ${original[1]}`));
     expect(within(card).getByText('No modules mapped.')).toBeInTheDocument();
-    expect(effortOf('CL-02')[0]).toBe(`Est. E0 ${computeProvisionalEffort([]).score.toFixed(1)}`);
+    expect(overrideEffortOf('CL-02')).toBe(`Est. E0 ${computeProvisionalEffort([]).score.toFixed(1)}`);
   });
 
   it('merges two clusters: queue shrinks 4 → 3 and signals are combined into the target', async () => {
@@ -238,7 +277,6 @@ describe('cluster overrides', () => {
     const mutation: ClusterMutationAction = { action: 'merge', sourceClusterId: 'CL-04', targetClusterId: 'CL-03' };
     const expected = engineScore('CL-03', { mutations: [mutation] });
     expect(priorityOf('CL-03')).toBe(expected.priorityScore.toFixed(2));
-    expect(effortOf('CL-03')[0]).toBe(`Est. E0 ${expected.effort.score.toFixed(1)}`);
   });
 
   it('splits selected signals out into a brand-new cluster', async () => {
@@ -564,7 +602,7 @@ describe('project routing', () => {
     selectCluster('CL-01');
     expect(route.push).toHaveBeenCalledWith('/projects/demo-dub/issues/CL-01');
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(createDemoDubWorkspaceSnapshot().latestRun!.clusters[0].title);
-    expect(screen.getByText(/^Issue #\d+ · Balanced$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Issue #\d+ · Best value$/)).toBeInTheDocument();
     expect(within(screen.getByRole('navigation', { name: 'Project steps' })).getByRole('button', { name: 'Issue' })).toBeInTheDocument();
   });
 

@@ -145,24 +145,24 @@ describe('CitationChip', () => {
 });
 
 describe('StrategyLensSwitcher', () => {
-  it('shows alpha exponents and changes lens by click and 1/2/3 shortcuts', async () => {
+  it('opens the focus menu and changes focus by click and 1/2/3/4 shortcuts', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     render(<StrategyLensSwitcher value="balanced" onChange={onChange} fullWidth />);
 
-    const alpha = screen.getByText('α=0.5');
-    expect(alpha).toBeInTheDocument();
-    expect(alpha.parentElement).toHaveClass('hidden', 'sm:inline-flex', 'xl:hidden');
-    expect(screen.getByText('α=0.0')).toBeInTheDocument();
-    expect(screen.getByText('α=1.5')).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: /Balanced/ })).toBeChecked();
-    expect(screen.getByRole('radio', { name: /Balanced/ })).toHaveClass('min-w-0');
+    expect(screen.queryByText(/α=/)).toBeNull();
+    const trigger = screen.getByRole('button', { name: 'Ranking focus: Best value' });
+    await user.click(trigger);
 
-    await user.click(screen.getByRole('radio', { name: /Stop Churn/ }));
+    expect(screen.getByRole('menuitemradio', { name: /Best value/ })).toBeChecked();
+    await user.click(screen.getByRole('menuitemradio', { name: /Biggest pain/ }));
     expect(onChange).toHaveBeenLastCalledWith('stop_churn');
 
     await user.keyboard('3');
     expect(onChange).toHaveBeenLastCalledWith('quick_wins');
+
+    await user.keyboard('4');
+    expect(onChange).toHaveBeenLastCalledWith('key_accounts');
   });
 });
 

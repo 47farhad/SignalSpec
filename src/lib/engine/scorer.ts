@@ -25,6 +25,7 @@ import type {
   EffortStage,
   ImpactedFile,
   OpportunityCluster,
+  SignalType,
   SignalUnit,
   StrategyLens,
 } from "../../types/signalspec";
@@ -219,14 +220,21 @@ function toSignalLookupMap(
   return map;
 }
 
+const SEVERITY_ORDER: readonly SignalType[] = [
+  "churn_risk",
+  "blocker",
+  "workflow_friction",
+  "feature_request",
+];
+
 /**
  * Deterministically scores a single `OpportunityCluster` under `lens`:
- *   Priority Score = Sum(w_type^(L) * w_segment) / (E ^ alpha_L)
+ *   Priority Score = Sum(w_type^(L) * w_segment^(L)) / (E ^ alpha_L)
  *
  * Enforces the Author Dedup Tie-Breaker:
  * - Active signals must be verified, non-excluded, and non-duplicate.
  * - Multiple signals from the same `authorId` in a cluster count ONCE using
- *   their highest `w_type^(L)` and the `enterprise` (1.5) multiplier if ANY
+ *   their highest `w_type^(L)` and the `enterprise` multiplier if ANY
  *   of that author's signals in the cluster is `enterprise`.
  */
 export function scoreCluster(
@@ -239,6 +247,7 @@ export function scoreCluster(
 ): Omit<ClusterScoreResult, "rank"> {
   const signalMap = toSignalLookupMap(signalsInput);
   const lensConfig = STRATEGY_LENS_CONFIG[lens];
+  const segmentWeights = lensConfig.segmentWeights ?? SEGMENT_WEIGHTS;
 
   const seenSignalIds = new Set<string>();
   const authorBuckets = new Map<string, SignalUnit[]>();
@@ -268,24 +277,41 @@ export function scoreCluster(
   }
 
   let weightedImpactSum = 0;
+  let enterpriseAccountCount = 0;
+  const accountsBySeverity: Record<SignalType, number> = {
+    churn_risk: 0,
+    blocker: 0,
+    workflow_friction: 0,
+    feature_request: 0,
+  };
 
   for (const bucket of authorBuckets.values()) {
     let maxTypeWeight = 0;
     let hasEnterprise = false;
+    let mostSevereIdx = SEVERITY_ORDER.length - 1;
 
     for (const sig of bucket) {
       const weight = lensConfig.typeWeights[sig.type];
       if (weight > maxTypeWeight) {
         maxTypeWeight = weight;
       }
+      const sevIdx = SEVERITY_ORDER.indexOf(sig.type);
+      if (sevIdx !== -1 && sevIdx < mostSevereIdx) {
+        mostSevereIdx = sevIdx;
+      }
       if (sig.segment === "enterprise") {
         hasEnterprise = true;
       }
     }
 
+    accountsBySeverity[SEVERITY_ORDER[mostSevereIdx]] += 1;
+    if (hasEnterprise) {
+      enterpriseAccountCount += 1;
+    }
+
     const segmentMultiplier = hasEnterprise
-      ? SEGMENT_WEIGHTS.enterprise
-      : SEGMENT_WEIGHTS.default;
+      ? segmentWeights.enterprise
+      : segmentWeights.default;
     weightedImpactSum += maxTypeWeight * segmentMultiplier;
   }
 
@@ -308,6 +334,8 @@ export function scoreCluster(
     priorityScore: roundTo(priorityScore, 4),
     weightedImpactSum: roundTo(weightedImpactSum, 4),
     effectiveAccountCount: authorBuckets.size,
+    accountsBySeverity,
+    enterpriseAccountCount,
     effort,
   };
 }
