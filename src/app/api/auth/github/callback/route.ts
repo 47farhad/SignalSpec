@@ -5,6 +5,7 @@ import { claimAnonSession } from "@/lib/db/billing";
 import {
   clearOAuthStateCookie,
   readAnonSession,
+  readGitHubSession,
   readOAuthStateCookie,
   redactSecrets,
   verifyBearerTokenConstantTime,
@@ -51,7 +52,22 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
   const code = req.nextUrl.searchParams.get("code");
   const state = req.nextUrl.searchParams.get("state");
+  const installationId = req.nextUrl.searchParams.get("installation_id");
+  const setupAction = req.nextUrl.searchParams.get("setup_action");
   const storedState = readOAuthStateCookie(req);
+
+  // GitHub redirects here without `state` after installing/updating the App
+  // directly on github.com. Never exchange `code` without a verified `state`
+  // (login-CSRF defense); return signed-in users to the app or start login.
+  if (!state && (installationId || setupAction)) {
+    const existingSession = readGitHubSession(req);
+    const destination = existingSession
+      ? new URL(DEFAULT_POST_AUTH_PATH, appBaseUrl)
+      : new URL("/api/auth/github/login", appBaseUrl);
+    const res = NextResponse.redirect(destination.toString(), { status: 302 });
+    clearOAuthStateCookie(res);
+    return res;
+  }
 
   if (
     !code ||
