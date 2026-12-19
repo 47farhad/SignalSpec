@@ -7,7 +7,6 @@ import {
   getLLMCredentialMetadata,
   loadDecryptedLLMCredential,
   recordLLMCredentialUse,
-  saveAccountVertexEntitlement,
   saveLLMCredential,
 } from "@/lib/db/llmCredentials";
 import {
@@ -24,11 +23,9 @@ import {
 import {
   generateStructuredObject,
   LLMExecutionError,
-  VertexPaymentRequiredError,
 } from "@/lib/llm/structuredClient";
 import { z } from "zod";
 import {
-  createVertexEntitlementPayload,
   decryptApiKeyAtRest,
   EncryptionConfigError,
   encryptApiKeyAtRest,
@@ -162,16 +159,7 @@ describe("saved credential persistence", () => {
 });
 
 describe("resolveBackgroundLLMContext", () => {
-  it("returns null without a saved key or account entitlement", async () => {
-    expect(await resolveBackgroundLLMContext(USER)).toBeNull();
-  });
-
-  it("uses Vertex when only a valid account entitlement exists, and ignores expired ones", async () => {
-    const expired = { ...createVertexEntitlementPayload(), expiresAt: Date.now() - 1 };
-    await saveAccountVertexEntitlement(USER, expired);
-    expect(await resolveBackgroundLLMContext(USER)).toBeNull();
-
-    await saveAccountVertexEntitlement(USER, createVertexEntitlementPayload());
+  it("falls back to hosted Vertex when no saved key exists", async () => {
     expect(await resolveBackgroundLLMContext(USER)).toMatchObject({
       provider: "vertex",
       apiKey: "",
@@ -180,7 +168,6 @@ describe("resolveBackgroundLLMContext", () => {
   });
 
   it("prefers the saved key over Vertex and applies saved model overrides", async () => {
-    await saveAccountVertexEntitlement(USER, createVertexEntitlementPayload());
     await saveLLMCredential(USER, { provider: "openai", apiKey: KEY, modelFast: "gpt-x-mini" });
     expect(await resolveBackgroundLLMContext(USER)).toEqual({
       provider: "openai",
@@ -193,7 +180,6 @@ describe("resolveBackgroundLLMContext", () => {
 
   it("records lastError when the saved key no longer decrypts and falls back to Vertex", async () => {
     await saveLLMCredential(USER, { provider: "anthropic", apiKey: KEY });
-    await saveAccountVertexEntitlement(USER, createVertexEntitlementPayload());
     process.env.SESSION_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
 
     expect((await resolveBackgroundLLMContext(USER))?.provider).toBe("vertex");
@@ -214,9 +200,7 @@ describe("resolveBackgroundLLMContext", () => {
     expect(typeof failed?.rejectedAt).toBe("string");
     expect(JSON.stringify(failed)).not.toContain(KEY);
 
-    // A rejected key is skipped by resolveBackgroundLLMContext (matching deriveProcessingMode)
-    expect(await resolveBackgroundLLMContext(USER)).toBeNull();
-    await saveAccountVertexEntitlement(USER, createVertexEntitlementPayload());
+    // A rejected key is skipped by resolveBackgroundLLMContext (falls back to hosted Vertex)
     expect((await resolveBackgroundLLMContext(USER))?.provider).toBe("vertex");
 
     await recordBackgroundLLMOutcome(USER, ctx, null);
@@ -297,36 +281,28 @@ describe("interactive account fallback", () => {
   const request = (headers: Record<string, string> = {}) =>
     new NextRequest("http://127.0.0.1:3000/api/signals/run", { method: "POST", headers });
 
-  it("accepts the account Vertex entitlement when X-LLM-Provider is vertex without the cookie", async () => {
-    const vertexReq = request({ "x-llm-provider": "vertex", "x-llm-model-fast": "gemini-custom" });
-    await expect(resolveInteractiveLLMContext(vertexReq, USER)).rejects.toBeInstanceOf(
-      VertexPaymentRequiredError,
-    );
-    await expect(resolveInteractiveLLMContext(vertexReq, undefined)).rejects.toBeInstanceOf(
-      VertexPaymentRequiredError,
-    );
-
-    await saveAccountVertexEntitlement(USER, createVertexEntitlementPayload());
-    const resolved = await resolveInteractiveLLMContext(vertexReq, USER);
-    expect(resolved.viaAccount).toBe(true);
-    expect(resolved.ctx).toMatchObject({ provider: "vertex", modelFast: "gemini-custom" });
+  it("returns hosted fallback when no session key or saved key is present", async () => {
+    expect(await resolveInteractiveLLMContext(request(), USER)).toEqual({ hosted: true });
+    expect(await resolveInteractiveLLMContext(request(), undefined)).toEqual({ hosted: true });
   });
 
   it("reports viaAccount only for the saved-key fallback, never for session keys", async () => {
     await saveLLMCredential(USER, { provider: "anthropic", apiKey: KEY });
     const fallback = await resolveInteractiveLLMContext(request(), USER);
-    expect(fallback).toMatchObject({ viaAccount: true, ctx: { provider: "anthropic", apiKey: KEY } });
+    expect(fallback).toMatchObject({ hosted: false, viaAccount: true, ctx: { provider: "anthropic", apiKey: KEY } });
 
     const session = await resolveInteractiveLLMContext(
       request({ "x-llm-api-key": "sk-ant-api03-sessionkey1234567890", "x-llm-provider": "anthropic" }),
       USER,
     );
-    expect(session.viaAccount).toBe(false);
+    expect(session).toMatchObject({ hosted: false, viaAccount: false });
   });
 
   it("records the saved key's outcome for fallback runs only", async () => {
     await saveLLMCredential(USER, { provider: "anthropic", apiKey: KEY });
-    const { ctx } = await resolveInteractiveLLMContext(request(), USER);
+    const resolved = await resolveInteractiveLLMContext(request(), USER);
+    if (resolved.hosted) throw new Error("expected saved key context");
+    const { ctx } = resolved;
 
     await withSavedKeyOutcome(undefined, ctx, async () => "ok");
     expect((await getLLMCredentialMetadata(USER))?.lastUsedAt).toBeUndefined();

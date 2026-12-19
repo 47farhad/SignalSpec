@@ -5,7 +5,9 @@ import { usePathname, useRouter } from 'next/navigation';
 import { ArrowUpRight, Lock, Search } from 'lucide-react';
 import type { ProjectDoc, ProjectRepoRef, RepoSuggestion, RepoSuggestionsResponse } from '@/types/signalspec';
 import { GITHUB_PUBLIC_REPO_REGEX, PROJECT_LIMITS } from '@/lib/constants';
+import { openUpgrade } from '@/components/billing/openUpgrade';
 import { Badge, Button, Input, ModalShell, MonoText, buttonClasses, cn } from '@/components/ui';
+import { useBillingStatus } from '@/hooks/useBillingStatus';
 import { useBYOKKeys } from '@/hooks/useBYOKKeys';
 import { repoStatus, useRequiredProjects } from '@/hooks/useProjects';
 import { RepoStatusDot } from './RepoChip';
@@ -61,6 +63,7 @@ function SettingsBody({ project, onClose }: { project: ProjectDoc; onClose: () =
   const router = useRouter();
   const pathname = usePathname();
   const byok = useBYOKKeys();
+  const billing = useBillingStatus();
   const [name, setName] = useState(project.name);
   const [query, setQuery] = useState('');
   const [url, setUrl] = useState('');
@@ -79,6 +82,10 @@ function SettingsBody({ project, onClose }: { project: ProjectDoc; onClose: () =
   const atLimit = project.repos.length >= MAX_REPOS;
   const inProject = new Set(project.repos.map((r) => r.repoFullName.toLowerCase()));
   const trimmedQuery = query.trim();
+  /** Private repos need Pro; the server enforces the same gate with a 402. */
+  const privateLocked = billing.status !== null && billing.status.plan !== 'pro';
+  const upgradeForPrivateRepos = () =>
+    openUpgrade({ variant: 'feature', feature: 'private_repos', resume: `/projects/${project.id}?resume=private-repo` });
 
   const fail = useCallback((err: unknown, fallback: string) => {
     if (err instanceof ApiError && err.needsSignIn) setSessionExpired(true);
@@ -145,7 +152,8 @@ function SettingsBody({ project, onClose }: { project: ProjectDoc; onClose: () =
       if (added) ctx.indexRepo(project.id, added);
       return true;
     } catch (err) {
-      setError(fail(err, 'Couldn’t add the repository.'));
+      if (err instanceof ApiError && err.status === 402) upgradeForPrivateRepos();
+      else setError(fail(err, 'Couldn’t add the repository.'));
       return false;
     } finally {
       setPending(null);
@@ -208,6 +216,7 @@ function SettingsBody({ project, onClose }: { project: ProjectDoc; onClose: () =
             {s.repo.fullName}
           </MonoText>
           {s.repo.private && <Lock className="size-3 shrink-0 text-fg-subtle" aria-label="Private" />}
+          {s.repo.private && privateLocked && <Badge tone="info">Pro</Badge>}
           {s.repo.fork && <Badge tone="neutral">Fork</Badge>}
           {s.repo.archived && <Badge tone="neutral">Archived</Badge>}
         </div>
@@ -224,7 +233,11 @@ function SettingsBody({ project, onClose }: { project: ProjectDoc; onClose: () =
         aria-label={`Add ${s.repo.fullName}`}
         disabled={atLimit || pending !== null}
         title={atLimit ? LIMIT_TITLE : undefined}
-        onClick={() => void addRepo({ repoSource: 'oauth', repoFullName: s.repo.fullName }, s.repo.fullName)}
+        onClick={() =>
+          s.repo.private && privateLocked
+            ? upgradeForPrivateRepos()
+            : void addRepo({ repoSource: 'oauth', repoFullName: s.repo.fullName }, s.repo.fullName)
+        }
       >
         {pending === s.repo.fullName ? 'Adding…' : 'Add'}
       </Button>

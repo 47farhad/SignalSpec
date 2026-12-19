@@ -83,7 +83,7 @@ export function ProjectSetupCard({ projectId, repos, hasRun, background, onOpenS
             <Step
               done={background !== null}
               label={background === null ? 'Turn on background processing' : 'Background processing'}
-              detail={background ?? 'Save a key or unlock Vertex AI so new feedback becomes issues while you’re away.'}
+              detail={background ?? 'Go Pro or save a key so new feedback becomes issues while you’re away.'}
               action={
                 background === null && (
                   <Button size="sm" variant="secondary" onClick={openBYOKModal}>

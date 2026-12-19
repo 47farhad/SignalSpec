@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { AuthMeResponse, ProjectDoc, ProjectRepoRef, RepoSuggestion } from '@/types/signalspec';
+import type { AuthMeResponse, BillingStatus, ProjectDoc, ProjectRepoRef, RepoSuggestion, UpgradeRequestDetail } from '@/types/signalspec';
+import { OPEN_UPGRADE_EVENT } from '@/lib/constants';
 import { ProjectsShell } from '@/components/projects/ProjectsShell';
 import { ProjectsIndex } from '@/components/projects/ProjectsIndex';
 import { ProjectSetupCard } from '@/components/projects/ProjectSetupCard';
@@ -95,6 +96,23 @@ function api(handlers: Record<string, Handler>) {
 const sent = (key: string) =>
   fetchMock.mock.calls.filter(([url, init]) => `${init?.method ?? 'GET'} ${String(url).split('?')[0]}` === key).map(([, init]) => init);
 
+const billingStatus = (plan: BillingStatus['plan'], remaining = plan === 'pro' ? 100 : 3): BillingStatus => ({
+  plan,
+  signedIn: plan !== 'anon',
+  credits: { allowance: plan === 'pro' ? 100 : plan === 'anon' ? 1 : 3, used: 0, topUp: 0, remaining },
+  periodEndsAt: plan === 'anon' ? null : Date.UTC(2027, 0, 1),
+  stripeConfigured: true,
+  hasBillingAccount: plan === 'pro',
+});
+
+/** Collects `OPEN_UPGRADE_EVENT` details dispatched while the test runs. */
+function captureUpgrades() {
+  const details: UpgradeRequestDetail[] = [];
+  const listener = (event: Event) => details.push((event as CustomEvent<UpgradeRequestDetail>).detail);
+  window.addEventListener(OPEN_UPGRADE_EVENT, listener);
+  return { details, stop: () => window.removeEventListener(OPEN_UPGRADE_EVENT, listener) };
+}
+
 const sseComplete = () => new Response('event: complete\ndata: {"summary":{}}\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
 
 function mount(children: React.ReactNode = <p>page</p>) {
@@ -136,7 +154,7 @@ describe('projects sidebar', () => {
     const repos = document.getElementById('project-repos-p1')!;
     expect(within(repos).getByText('dub')).toBeInTheDocument();
     expect(within(repos).getByText('Indexed')).toHaveClass('sr-only');
-    expect(within(repos).getAllByText('Not indexed').some((el) => !el.classList.contains('sr-only'))).toBe(true);
+    expect(within(repos).getByRole('button', { name: 'Index' })).toBeInTheDocument();
     expect(within(repos).getByRole('button', { name: /\bdub\b/ })).toBeEnabled();
     expect(within(repos).getByRole('button', { name: /\bapi\b/ })).toBeDisabled();
 
@@ -184,24 +202,85 @@ describe('projects sidebar', () => {
 
   it('shows only the demo and a sign-in button when signed out without calling auth-gated endpoints', async () => {
     signedOut();
-    api({ 'GET /api/billing/entitlement': () => ({ vertexEntitled: false }) });
+    api({ 'GET /api/billing/status': () => billingStatus('anon', 1) });
     mount();
     expect(within(sidebar()).queryByRole('region', { name: 'Your projects' })).not.toBeInTheDocument();
     expect(within(sidebar()).getByRole('region', { name: 'Demo project' })).toBeInTheDocument();
     const signIn = within(sidebar()).getByRole('link', { name: 'Sign in with GitHub' });
     expect(signIn).toHaveAttribute('href', '/api/auth/github/login?returnTo=%2Fprojects%2Fp1');
-    await waitFor(() => expect(within(sidebar()).getByRole('button', { name: /Add key/ })).toBeInTheDocument());
+    expect(within(sidebar()).getByText('Projects you start without signing in are kept for 24 hours.')).toBeInTheDocument();
+    expect(await within(sidebar()).findByRole('link', { name: '1 of 1 free spec left' })).toBeInTheDocument();
     expect(sent('GET /api/projects')).toHaveLength(0);
     expect(sent('GET /api/account/llm-key')).toHaveLength(0);
   });
 
-  it('shows Vertex AI on the sidebar key button when cookie entitlement is active while signed out', async () => {
-    signedOut();
-    api({ 'GET /api/billing/entitlement': () => ({ vertexEntitled: true, expiresAt: Date.UTC(2027, 0, 17) }) });
+  it('shows the credit meter and a Settings link in the footer; both go to /settings', async () => {
+    api({ 'GET /api/projects': () => ({ projects: [] }), 'GET /api/billing/status': () => billingStatus('free', 2) });
     mount();
-    expect(await within(sidebar()).findByRole('button', { name: /Vertex AI/ })).toBeInTheDocument();
-    expect(sent('GET /api/projects')).toHaveLength(0);
-    expect(sent('GET /api/account/llm-key')).toHaveLength(0);
+    const meter = await within(sidebar()).findByRole('link', { name: '2 of 3 free specs left' });
+    expect(meter).toHaveAttribute('href', '/settings');
+    expect(within(sidebar()).getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
+    expect(within(sidebar()).queryByText('Sign in with GitHub')).not.toBeInTheDocument();
+    expect(within(sidebar()).queryByText(/kept for 24 hours/)).not.toBeInTheDocument();
+  });
+
+  it('shows Pro remaining specs, and "Using your key" when a healthy saved key is on the account', async () => {
+    let credential: unknown = null;
+    api({
+      'GET /api/projects': () => ({ projects: [] }),
+      'GET /api/account/llm-key': () => ({ credential }),
+      'GET /api/billing/status': () => billingStatus('pro', 86),
+    });
+    const { unmount } = mount();
+    expect(await within(sidebar()).findByRole('link', { name: '86 specs left' })).toBeInTheDocument();
+    unmount();
+
+    credential = { provider: 'anthropic', keyLast4: 'a1b2', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
+    mount();
+    expect(await within(sidebar()).findByRole('link', { name: 'Using your key' })).toBeInTheDocument();
+  });
+
+  it('opens the upgrade modal instead of the name field when a Free user already has a project', async () => {
+    const upgrades = captureUpgrades();
+    api({ 'GET /api/projects': () => ({ projects: [billing] }), 'GET /api/billing/status': () => billingStatus('free') });
+    mount();
+    await within(sidebar()).findByRole('link', { name: '3 of 3 free specs left' });
+    fireEvent.click(screen.getByRole('button', { name: 'New project' }));
+    upgrades.stop();
+
+    expect(upgrades.details).toEqual([{ variant: 'feature', feature: 'projects', resume: '/projects/p1' }]);
+    expect(screen.queryByRole('textbox', { name: 'New project name' })).not.toBeInTheDocument();
+  });
+
+  it('lets a Pro user start another project', async () => {
+    const upgrades = captureUpgrades();
+    api({ 'GET /api/projects': () => ({ projects: [billing] }), 'GET /api/billing/status': () => billingStatus('pro') });
+    mount();
+    await within(sidebar()).findByRole('link', { name: '100 specs left' });
+    fireEvent.click(screen.getByRole('button', { name: 'New project' }));
+    upgrades.stop();
+
+    expect(screen.getByRole('textbox', { name: 'New project name' })).toBeInTheDocument();
+    expect(upgrades.details).toHaveLength(0);
+  });
+
+  it('opens the upgrade modal when the server refuses a new project with 402', async () => {
+    const upgrades = captureUpgrades();
+    api({
+      'GET /api/projects': () => ({ projects: [] }),
+      'POST /api/projects': () => Response.json({ error: 'Free includes one project.', code: 'PRO_REQUIRED', feature: 'projects' }, { status: 402 }),
+    });
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: 'New project' }));
+    const input = screen.getByRole('textbox', { name: 'New project name' });
+    fireEvent.change(input, { target: { value: 'Docs site' } });
+    fireEvent.submit(input.closest('form')!);
+
+    await waitFor(() => expect(upgrades.details).toHaveLength(1));
+    upgrades.stop();
+    expect(upgrades.details[0]).toMatchObject({ variant: 'feature', feature: 'projects' });
+    expect(nav.push).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('offers a retry when the project list fails', async () => {
@@ -214,12 +293,12 @@ describe('projects sidebar', () => {
     expect(await screen.findByRole('link', { name: 'Billing revamp' })).toBeInTheDocument();
   });
 
-  it('enables indexing and setup actions with Vertex entitlement alone and sends X-LLM-Provider: vertex', async () => {
+  it('indexes with hosted AI when no key is set and sends no X-LLM-Provider header', async () => {
     const unindexed = project('p1', 'Billing revamp', [repo('acme/api', false)]);
     api({
       'GET /api/projects': () => ({ projects: [unindexed] }),
       'GET /api/account/llm-key': () => ({ credential: null }),
-      'GET /api/billing/entitlement': () => ({ vertexEntitled: true, accountVertexEntitled: true, expiresAt: Date.UTC(2027, 0, 17) }),
+      'GET /api/billing/status': () => billingStatus('pro'),
       'POST /api/repos/index': () => sseComplete(),
     });
     mount(
@@ -227,7 +306,7 @@ describe('projects sidebar', () => {
         projectId="p1"
         repos={unindexed.repos}
         hasRun={false}
-        background="On · via Vertex AI"
+        background="On · every 15 min via SignalSpec AI"
         onOpenSettings={vi.fn()}
         onAddFeedback={vi.fn()}
       />,
@@ -237,23 +316,6 @@ describe('projects sidebar', () => {
     expect(screen.queryByRole('button', { name: 'Configure BYOK Key' })).not.toBeInTheDocument();
     fireEvent.click(indexBtn);
 
-    await waitFor(() => expect(sent('POST /api/repos/index')).toHaveLength(1));
-    expect((sent('POST /api/repos/index')[0]?.headers as Record<string, string>)['X-LLM-Provider']).toBe('vertex');
-  });
-
-  it('prefers saved healthy key over Vertex by omitting X-LLM-Provider: vertex', async () => {
-    const unindexed = project('p1', 'Billing revamp', [repo('acme/api', false)]);
-    api({
-      'GET /api/projects': () => ({ projects: [unindexed] }),
-      'GET /api/account/llm-key': () => ({
-        credential: { provider: 'anthropic', keyLast4: 'a1b2', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
-      }),
-      'GET /api/billing/entitlement': () => ({ vertexEntitled: true, accountVertexEntitled: true, expiresAt: Date.UTC(2027, 0, 17) }),
-      'POST /api/repos/index': () => sseComplete(),
-    });
-    mount();
-
-    fireEvent.click(await within(sidebar()).findByRole('button', { name: 'Index' }));
     await waitFor(() => expect(sent('POST /api/repos/index')).toHaveLength(1));
     expect((sent('POST /api/repos/index')[0]?.headers as Record<string, string>)['X-LLM-Provider']).toBeUndefined();
   });
@@ -292,11 +354,11 @@ describe('sidebar background status', () => {
     }) as ProjectDoc;
 
   const credential = { provider: 'anthropic', keyLast4: 'a1b2', createdAt: iso(1000), updatedAt: iso(1000) };
-  const mountWith = (projects: ProjectDoc[], account: Handler = () => new Response('{}', { status: 401 })) => {
+  const mountWith = (projects: ProjectDoc[], account: Handler = () => new Response('{}', { status: 401 }), plan: BillingStatus['plan'] = 'free') => {
     api({
       'GET /api/projects': () => ({ projects }),
       'GET /api/account/llm-key': account,
-      'GET /api/billing/entitlement': () => ({ vertexEntitled: false }),
+      'GET /api/billing/status': () => billingStatus(plan),
     });
     mount();
   };
@@ -323,16 +385,23 @@ describe('sidebar background status', () => {
     expect(within(rowOf('Paused one')).queryByText('12 items waiting')).not.toBeInTheDocument();
   });
 
-  it('hides the waiting pill once a saved key can process the queue', async () => {
-    mountWith([withBackground(project('p3', 'Waiting one', []), { pendingCount: 12 })], () => ({ credential }));
+  it('hides the waiting pill once Pro background processing can work through the queue', async () => {
+    mountWith([withBackground(project('p3', 'Waiting one', []), { pendingCount: 12 })], () => ({ credential }), 'pro');
     await screen.findByRole('link', { name: 'Waiting one' });
-    await waitFor(() => expect(within(sidebar()).getByRole('button', { name: /Anthropic · saved/ })).toBeInTheDocument());
+    await within(sidebar()).findByRole('link', { name: 'Using your key' });
     expect(within(rowOf('Waiting one')).queryByText('12 items waiting')).not.toBeInTheDocument();
   });
 
-  it('labels the footer key button by what is configured, including a rejected saved key', async () => {
+  it('hides the waiting pill for a Pro user on hosted processing (no saved key)', async () => {
+    mountWith([withBackground(project('p3', 'Waiting one', []), { pendingCount: 12 })], undefined, 'pro');
+    await screen.findByRole('link', { name: 'Waiting one' });
+    await within(sidebar()).findByRole('link', { name: '100 specs left' });
+    expect(within(rowOf('Waiting one')).queryByText('12 items waiting')).not.toBeInTheDocument();
+  });
+
+  it('a rejected saved key does not count as using your own key', async () => {
     mountWith([project('p1', 'Billing revamp', [])], () => ({ credential: { ...credential, lastError: 'invalid x-api-key' } }));
-    expect(await within(await screen.findByRole('navigation', { name: 'Projects' })).findByRole('button', { name: /Key rejected/ })).toBeInTheDocument();
+    expect(await within(await screen.findByRole('navigation', { name: 'Projects' })).findByRole('link', { name: '3 of 3 free specs left' })).toBeInTheDocument();
   });
 });
 
@@ -389,17 +458,70 @@ describe('project settings', () => {
     expect(within(row('acme/plain')).queryByText(/^(Fork|Archived)$/)).not.toBeInTheDocument();
   });
 
-  it('adds a suggested repo and explains the missing API key instead of indexing', async () => {
+  it('adds a suggested repo and indexes it with hosted AI without asking for an API key', async () => {
     const withWorker = project('p1', 'Billing revamp', [repo('acme/dub'), repo('acme/billing-worker', false)]);
-    const d = await openSettings({ 'POST /api/projects/p1/repos': () => ({ project: withWorker }) });
+    let listed = billing;
+    const d = await openSettings({
+      'GET /api/projects': () => ({ projects: [listed] }),
+      'GET /api/billing/status': () => billingStatus('pro'),
+      'POST /api/projects/p1/repos': () => ({ project: withWorker }),
+      'POST /api/repos/index': () => {
+        listed = withWorker;
+        return sseComplete();
+      },
+    });
 
     fireEvent.click(d.getByRole('button', { name: 'Add acme/billing-worker' }));
 
     await waitFor(() => expect(d.getByRole('list', { name: 'Repositories in this project' })).toHaveTextContent('acme/billing-worker'));
     expect(sent('POST /api/projects/p1/repos')[0]?.body).toBe(JSON.stringify({ repoSource: 'oauth', repoFullName: 'acme/billing-worker' }));
-    expect(d.getByRole('button', { name: 'Add an API key' })).toBeInTheDocument();
-    expect(sent('POST /api/repos/index')).toHaveLength(0);
+    await waitFor(() => expect(sent('POST /api/repos/index')).toHaveLength(1));
+    expect(d.queryByRole('button', { name: 'Add an API key' })).not.toBeInTheDocument();
     expect(d.queryByRole('button', { name: 'Add acme/billing-worker' })).not.toBeInTheDocument();
+  });
+
+  it('locks private repos behind Pro for a Free user: Pro badge, and Add opens the upgrade modal', async () => {
+    const upgrades = captureUpgrades();
+    const d = await openSettings({
+      'GET /api/billing/status': () => billingStatus('free'),
+      'GET /api/repos/suggestions': () => ({
+        suggestions: [suggestion('acme/private-api', 'r'), { ...suggestion('acme/open-source', 'r'), repo: { ...suggestion('acme/open-source', 'r').repo, private: false } }],
+        totalCandidates: 2,
+      }),
+    });
+    const row = (name: string) => d.getByRole('button', { name: `Add ${name}` }).closest('li')!;
+    await waitFor(() => expect(within(row('acme/private-api')).getByText('Pro')).toBeInTheDocument());
+    expect(within(row('acme/open-source')).queryByText('Pro')).not.toBeInTheDocument();
+
+    fireEvent.click(d.getByRole('button', { name: 'Add acme/private-api' }));
+    upgrades.stop();
+    expect(upgrades.details).toEqual([{ variant: 'feature', feature: 'private_repos', resume: '/projects/p1?resume=private-repo' }]);
+    expect(sent('POST /api/projects/p1/repos')).toHaveLength(0);
+  });
+
+  it('does not lock private repos for a Pro user', async () => {
+    const withWorker = project('p1', 'Billing revamp', [repo('acme/dub'), repo('acme/billing-worker', false)]);
+    const d = await openSettings({
+      'GET /api/billing/status': () => billingStatus('pro'),
+      'POST /api/projects/p1/repos': () => ({ project: withWorker }),
+      'POST /api/repos/index': () => sseComplete(),
+    });
+    await waitFor(() => expect(sent('GET /api/billing/status').length).toBeGreaterThan(0));
+    expect(d.queryByText('Pro')).not.toBeInTheDocument();
+    fireEvent.click(d.getByRole('button', { name: 'Add acme/billing-worker' }));
+    await waitFor(() => expect(sent('POST /api/projects/p1/repos')).toHaveLength(1));
+  });
+
+  it('opens the upgrade modal when the server refuses a repo with 402, without an error message', async () => {
+    const upgrades = captureUpgrades();
+    const d = await openSettings({
+      'POST /api/projects/p1/repos': () => Response.json({ error: 'Private repositories are a Pro feature.', code: 'PRO_REQUIRED', feature: 'private_repos' }, { status: 402 }),
+    });
+    fireEvent.click(d.getByRole('button', { name: 'Add acme/billing-worker' }));
+    await waitFor(() => expect(upgrades.details).toHaveLength(1));
+    upgrades.stop();
+    expect(upgrades.details[0]).toMatchObject({ feature: 'private_repos', resume: '/projects/p1?resume=private-repo' });
+    expect(d.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('indexes a newly added repo when a BYOK key is present and marks it indexed afterwards', async () => {

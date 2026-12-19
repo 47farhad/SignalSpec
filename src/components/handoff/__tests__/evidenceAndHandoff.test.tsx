@@ -13,6 +13,7 @@ import type {
 } from '@/types/signalspec';
 import { EvidenceDrawer, type EvidenceDrawerProps } from '@/components/evidence';
 import { DualHandoffPanel } from '@/components/handoff';
+import { OPEN_UPGRADE_EVENT } from '@/lib/constants';
 
 const QUOTE_1 = 'We will cancel if invites stay admin-only.';
 const QUOTE_2 = 'The invite button throws an error every time.';
@@ -304,7 +305,7 @@ describe('EvidenceDrawer', () => {
 });
 
 describe('DualHandoffPanel', () => {
-  it('renders the spec path, readiness reminder, CLI command copy and connector seams', async () => {
+  it('renders the spec path, readiness reminder and CLI command copy, with no placeholder connectors', async () => {
     stubFetch({ authenticated: false, localBridgeEnabled: false });
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
@@ -318,10 +319,32 @@ describe('DualHandoffPanel', () => {
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
     expect(writeText).toHaveBeenCalledWith(makeSpec().cliCommand);
 
-    expect(screen.getAllByText('Coming Soon')).toHaveLength(3);
-    expect(screen.getByText('Cursor Cloud Agents')).toBeInTheDocument();
-    expect(screen.getByText('GitHub Issue @claude / @copilot Trigger')).toBeInTheDocument();
-    expect(screen.getByText('Linear Agent Assignment')).toBeInTheDocument();
+    expect(screen.queryByText('Coming Soon')).not.toBeInTheDocument();
+    expect(screen.queryByText('Cursor Cloud Agents')).not.toBeInTheDocument();
+    expect(screen.queryByText('Linear Agent Assignment')).not.toBeInTheDocument();
+  });
+
+  it('locked: Copy Claude Code command and the GitHub issue open the upgrade modal; copying the spec stays free', () => {
+    stubFetch({ authenticated: false, localBridgeEnabled: false });
+    const onUpgrade = vi.fn();
+    window.addEventListener(OPEN_UPGRADE_EVENT, onUpgrade);
+    try {
+      render(
+        <DualHandoffPanel workspaceId="ws-1" repoFullName="acme/app" repoSource="public" cluster={CLUSTER} compiledSpec={makeSpec()} locked />,
+      );
+      expect(screen.queryByRole('button', { name: 'Copy CLI Command' })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Copy Claude Code command/ }));
+      expect(onUpgrade).toHaveBeenCalledTimes(1);
+      expect((onUpgrade.mock.calls[0][0] as CustomEvent).detail).toMatchObject({ variant: 'feature', feature: 'handoff' });
+
+      fireEvent.click(screen.getByRole('radio', { name: /Hand Off to Engineer/ }));
+      expect(screen.queryByRole('link', { name: /Open Pre-Filled GitHub Issue/ })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Open Pre-Filled GitHub Issue/ }));
+      expect(onUpgrade).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('button', { name: 'Copy Engineer Packet' })).toBeInTheDocument();
+    } finally {
+      window.removeEventListener(OPEN_UPGRADE_EVENT, onUpgrade);
+    }
   });
 
   it('shows 100% Agent Ready and toggles the spec preview', () => {

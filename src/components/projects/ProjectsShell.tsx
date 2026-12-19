@@ -8,8 +8,7 @@ import type { IndexRepoRequest, ProjectDoc, ProjectRepoRef } from '@/types/signa
 import { DEMO_WORKSPACE_ID } from '@/lib/constants';
 import { SignalSpecMark, useAuthMe } from '@/components/landing/LandingHeader';
 import { DrawerShell, cn } from '@/components/ui';
-import { buildFallbackLLMHeaders, hasInteractiveModel, useProcessingMode } from '@/hooks/useAccountKey';
-import { useBYOKKeys } from '@/hooks/useBYOKKeys';
+import { useProcessingMode } from '@/hooks/useAccountKey';
 import { useSSEStream } from '@/hooks/useSSEStream';
 import {
   ProjectsContext,
@@ -40,15 +39,7 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
   const auth = useAuthMe();
   const { projectId: routeProjectId } = useParams<{ projectId?: string }>();
   const authenticated = auth.status === 'ready' && auth.me.authenticated;
-  const { hasActiveKey, hasPasscode } = useBYOKKeys();
-  const processing = useProcessingMode(authenticated, { vertex: true });
-  const modelInput = useMemo(
-    () => ({ hasSessionKey: hasActiveKey, hasPasscode, credential: processing.credential, vertexEntitled: processing.vertexEntitled }),
-    [hasActiveKey, hasPasscode, processing.credential, processing.vertexEntitled],
-  );
-  const hasCredentials = hasInteractiveModel(modelInput);
-  const fallbackHeadersRef = useRef<Record<string, string>>({});
-  fallbackHeadersRef.current = buildFallbackLLMHeaders(modelInput);
+  const processing = useProcessingMode(authenticated);
   const indexStream = useSSEStream();
   const { runStream } = indexStream;
 
@@ -141,7 +132,7 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
         setIndexRuns((prev) => ({ ...prev, [job.key]: { status: 'failed', message } }));
         setAnnouncement(`${job.repo.repoFullName} indexing failed`);
       };
-      const ok = await runStream('/api/repos/index', body, { headers: fallbackHeadersRef.current, onError: (error) => fail(error.message) });
+      const ok = await runStream('/api/repos/index', body, { onError: (error) => fail(error.message) });
       pendingRef.current.delete(job.key);
       if (!ok) {
         setIndexRuns((prev) => (prev[job.key]?.status === 'indexing' ? { ...prev, [job.key]: { status: 'failed', message: 'Indexing stopped.' } } : prev));
@@ -161,7 +152,6 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
 
   const indexRepo = useCallback(
     (projectId: string, repo: ProjectRepoRef) => {
-      if (!hasCredentials) return false;
       const key = repoRunKey(projectId, repo.repoFullName);
       if (pendingRef.current.has(key)) return true;
       pendingRef.current.add(key);
@@ -170,7 +160,7 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
       void pump();
       return true;
     },
-    [hasCredentials, pump],
+    [pump],
   );
 
   const value = useMemo<ProjectsContextValue>(
@@ -184,7 +174,7 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
       indexRepo,
       indexStream,
       activeIndexKey,
-      hasCredentials,
+      hasCredentials: true,
       processing,
       processingProjects,
       setProjectProcessing,
@@ -207,7 +197,6 @@ export function ProjectsShell({ children }: { children: ReactNode }) {
       indexRepo,
       indexStream,
       activeIndexKey,
-      hasCredentials,
       processing,
       processingProjects,
       setProjectProcessing,

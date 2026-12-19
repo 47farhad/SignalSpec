@@ -1,3 +1,12 @@
+const { mockIsProActive } = vi.hoisted(() => ({
+  mockIsProActive: vi.fn(async () => true),
+}));
+
+vi.mock("@/lib/billing/plan", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/billing/plan")>();
+  return { ...actual, isProActive: mockIsProActive };
+});
+
 import crypto from "node:crypto";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -78,6 +87,7 @@ describe("API routes — /api/projects, /api/repos/suggestions & OAuth redirect"
     process.env.GITHUB_CLIENT_SECRET = "gh-client-secret";
     process.env.NEXT_PUBLIC_APP_URL = "http://localhost:3000";
     resetMemoryDbForTests();
+    mockIsProActive.mockReset().mockResolvedValue(true);
     vi.restoreAllMocks();
   });
 
@@ -709,5 +719,74 @@ describe("API routes — /api/projects, /api/repos/suggestions & OAuth redirect"
     ).json()) as ProjectResponse).project;
     expect(reloaded.repos.map((r) => r.repoFullName)).toEqual(["acme/web"]);
     expect(fetchSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it("gates second project and private oauth repos behind Pro (402 PRO_REQUIRED)", async () => {
+    mockIsProActive.mockResolvedValue(false);
+    const alice = makeSessionCookie("101", "alice");
+
+    // First project with a public repo succeeds on Free
+    const firstRes = await projectsPost(
+      makeReq("http://localhost:3000/api/projects", {
+        method: "POST",
+        cookie: alice,
+        body: {
+          name: "First",
+          repos: [{ repoSource: "public", repoFullName: "acme/public-web" }],
+        },
+      }),
+    );
+    expect(firstRes.status).toBe(201);
+    const { project } = (await firstRes.json()) as ProjectResponse;
+
+    // Second project on Free -> 402 PRO_REQUIRED (projects)
+    const secondRes = await projectsPost(
+      makeReq("http://localhost:3000/api/projects", {
+        method: "POST",
+        cookie: alice,
+        body: {
+          name: "Second",
+          repos: [{ repoSource: "public", repoFullName: "acme/other" }],
+        },
+      }),
+    );
+    expect(secondRes.status).toBe(402);
+    expect(await secondRes.json()).toMatchObject({
+      code: "PRO_REQUIRED",
+      feature: "projects",
+    });
+
+    // Adding an oauth private repo to an existing project on Free -> 402 PRO_REQUIRED (private_repos)
+    const oauthAttachRes = await projectRepoPost(
+      makeReq(`http://localhost:3000/api/projects/${project.id}/repos`, {
+        method: "POST",
+        cookie: alice,
+        body: { repoSource: "oauth", repoFullName: "acme/private-api" },
+      }),
+      { params: Promise.resolve({ id: project.id }) },
+    );
+    expect(oauthAttachRes.status).toBe(402);
+    expect(await oauthAttachRes.json()).toMatchObject({
+      code: "PRO_REQUIRED",
+      feature: "private_repos",
+    });
+
+    // Creating first project for a different Free user with an oauth repo -> 402 PRO_REQUIRED (private_repos)
+    const bob = makeSessionCookie("202", "bob");
+    const bobOauthRes = await projectsPost(
+      makeReq("http://localhost:3000/api/projects", {
+        method: "POST",
+        cookie: bob,
+        body: {
+          name: "Private First",
+          repos: [{ repoSource: "oauth", repoFullName: "acme/secret" }],
+        },
+      }),
+    );
+    expect(bobOauthRes.status).toBe(402);
+    expect(await bobOauthRes.json()).toMatchObject({
+      code: "PRO_REQUIRED",
+      feature: "private_repos",
+    });
   });
 });

@@ -75,29 +75,12 @@ describe('useBYOKKeys', () => {
     expect(result.current.settings).toBeNull();
   });
 
-  it('saves keyless Vertex settings and sends only the provider header', () => {
+  it('ignores a stored keyless Vertex session: hosted AI is never a BYOK provider', () => {
+    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ provider: 'vertex', apiKey: '', demoPasscode: 'letmein' }));
     const { result } = renderHook(() => useBYOKKeys());
-    let saved: ReturnType<typeof result.current.saveSettings> | undefined;
-    act(() => {
-      saved = result.current.saveSettings({
-        provider: 'vertex',
-        apiKey: 'AIzaSyShouldBeDropped1234567890123456789',
-        modelFast: 'gemini-2.5-flash-lite',
-        demoPasscode: 'letmein',
-      });
-    });
-
-    expect(saved).toEqual({ ok: true });
-    expect(JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) ?? '{}')).toMatchObject({
-      provider: 'vertex',
-      apiKey: '',
-    });
-    expect(window.sessionStorage.getItem(STORAGE_KEY)).not.toContain('AIza');
-    expect(result.current.hasActiveKey).toBe(true);
-    expect(result.current.buildLLMHeaders()).toEqual({
-      [LLM_HEADERS.PROVIDER]: 'vertex',
-      [LLM_HEADERS.MODEL_FAST]: 'gemini-2.5-flash-lite',
-    });
+    expect(result.current.settings).toBeNull();
+    expect(result.current.hasActiveKey).toBe(false);
+    expect(result.current.buildLLMHeaders()).toEqual({});
   });
 
   it('rejects claude.ai consumer OAuth tokens', () => {
@@ -184,34 +167,6 @@ describe('StrategyLensSwitcher', () => {
 });
 
 describe('SSEProgressRail', () => {
-  it('plays the 2.5s Path A replay and completes once', () => {
-    vi.useFakeTimers();
-    const onComplete = vi.fn();
-    render(<SSEProgressRail demoReplay onDemoReplayComplete={onComplete} />);
-
-    expect(screen.getByText('RepoGraph Snapshot Hit')).toBeInTheDocument();
-    expect(screen.getByText('4 Clusters & 2 Contradictions Mapped')).toBeInTheDocument();
-    act(() => void vi.advanceTimersByTime(2400));
-    expect(onComplete).not.toHaveBeenCalled();
-    act(() => void vi.advanceTimersByTime(200));
-    expect(onComplete).toHaveBeenCalledTimes(1);
-  });
-
-  it('can be skipped with the button or Escape', () => {
-    vi.useFakeTimers();
-    const onComplete = vi.fn();
-    const { unmount } = render(<SSEProgressRail demoReplay onDemoReplayComplete={onComplete} />);
-    fireEvent.click(screen.getByRole('button', { name: /Skip/ }));
-    expect(onComplete).toHaveBeenCalledTimes(1);
-    unmount();
-
-    const onEscape = vi.fn();
-    render(<SSEProgressRail demoReplay onDemoReplayComplete={onEscape} />);
-    fireEvent.keyDown(window, { key: 'Escape' });
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(onEscape).toHaveBeenCalledTimes(1);
-  });
-
   it('offers key configuration on MISSING_LLM_KEY', () => {
     const onConfigureKey = vi.fn();
     render(

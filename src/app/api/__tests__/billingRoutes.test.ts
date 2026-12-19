@@ -1,120 +1,364 @@
+import crypto from "node:crypto";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GET as entitlementGet } from "@/app/api/billing/entitlement/route";
-import { POST as checkoutPost } from "@/app/api/billing/mock-checkout/route";
-import { POST as indexRepoPost } from "@/app/api/repos/index/route";
-import { LLM_HEADERS, SESSION_COOKIES } from "@/lib/constants";
+import { POST as checkoutPost } from "@/app/api/billing/checkout/route";
+import { POST as confirmPost } from "@/app/api/billing/confirm/route";
+import { POST as portalPost } from "@/app/api/billing/portal/route";
+import { GET as statusGet } from "@/app/api/billing/status/route";
+import { BILLING, SESSION_COOKIES, STRIPE_API_BASE } from "@/lib/constants";
+import { addOneMonth, saveBillingAccount } from "@/lib/db/billing";
+import {
+  createProject,
+  resetMemoryDbForTests,
+  updateWorkspaceBackground,
+} from "@/lib/db/firestore";
+import {
+  createAnonSessionPayload,
+  encryptPayload,
+} from "@/lib/security/crypto";
+import type { AnonSessionPayload, GitHubSessionPayload } from "@/types/signalspec";
 
-const CARD_DIGITS = "4242004242424242";
+const USER = "424242";
+const OTHER_USER = "999999";
+const TEST_KEY = "sk_test_1234567890abcdef";
 
-function checkoutRequest(body: unknown): NextRequest {
-  return new NextRequest("http://127.0.0.1:3000/api/billing/mock-checkout", {
+const originalEnv = { ...process.env };
+
+function makeGitHubCookie(githubUserId = USER): string {
+  const payload: GitHubSessionPayload = {
+    githubUserId,
+    githubLogin: "founder",
+    accessToken: "ghu_test_token_1234567890",
+    issuedAt: Date.now(),
+  };
+  return `${SESSION_COOKIES.GITHUB_SESSION_COOKIE}=${encryptPayload(payload)}`;
+}
+
+function makeAnonCookie(session: AnonSessionPayload): string {
+  return `${SESSION_COOKIES.ANON_SESSION_COOKIE}=${encryptPayload(session)}`;
+}
+
+function jsonRequest(
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+): NextRequest {
+  return new NextRequest(`http://127.0.0.1:3000${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
-    body: typeof body === "string" ? body : JSON.stringify(body),
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
   });
 }
 
-const GOOD_CARD = { cardNumber: "4242 0042 4242 4242", expiry: "12/99", cvc: "123" };
-
-afterEach(() => {
-  vi.unstubAllEnvs();
+beforeEach(() => {
+  process.env = { ...originalEnv };
+  delete process.env.GOOGLE_CLOUD_PROJECT;
+  delete process.env.K_SERVICE;
+  process.env.SESSION_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
+  process.env.NEXT_PUBLIC_APP_URL = "https://signalspec.example";
+  process.env.STRIPE_SECRET_KEY = TEST_KEY;
+  resetMemoryDbForTests();
+  vi.restoreAllMocks();
 });
 
-describe("POST /api/billing/mock-checkout", () => {
-  it("issues an encrypted HttpOnly entitlement cookie without any card data", async () => {
-    const res = await checkoutPost(checkoutRequest(GOOD_CARD));
+afterEach(() => {
+  vi.restoreAllMocks();
+  process.env = { ...originalEnv };
+});
+
+describe("GET /api/billing/status", () => {
+  it("returns anon status without cookies", async () => {
+    const res = await statusGet(new NextRequest("http://127.0.0.1:3000/api/billing/status"));
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
-
-    const body = await res.json();
-    expect(body.vertexEntitled).toBe(true);
-    expect(typeof body.expiresAt).toBe("number");
-
-    const setCookie = res.headers.get("set-cookie") ?? "";
-    expect(setCookie).toContain(`${SESSION_COOKIES.VERTEX_ENTITLEMENT_COOKIE}=v1.`);
-    expect(setCookie).toMatch(/httponly/i);
-    expect(setCookie).toMatch(/samesite=lax/i);
-    expect(setCookie).not.toMatch(/;\s*secure/i);
-
-    const serialized = `${setCookie}${JSON.stringify(body)}`;
-    expect(serialized).not.toContain(CARD_DIGITS);
-    expect(serialized).not.toContain("4242 0042");
-    expect(serialized).not.toContain("12/99");
+    expect(await res.json()).toEqual({
+      plan: "anon",
+      signedIn: false,
+      credits: { allowance: 1, used: 0, topUp: 0, remaining: 1 },
+      periodEndsAt: null,
+      stripeConfigured: true,
+      hasBillingAccount: false,
+    });
   });
 
-  it("marks the cookie Secure in production", async () => {
-    vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("SESSION_ENCRYPTION_KEY", "a".repeat(64));
-    const res = await checkoutPost(checkoutRequest(GOOD_CARD));
-    expect(res.status).toBe(200);
-    const setCookie = res.headers.get("set-cookie") ?? "";
-    expect(setCookie).toMatch(/;\s*secure/i);
-    expect(setCookie).toMatch(/httponly/i);
-    expect(setCookie).toMatch(/samesite=lax/i);
+  it("returns anon usage, free, and pro status accurately", async () => {
+    const anon = createAnonSessionPayload();
+    const anonRes = await statusGet(
+      new NextRequest("http://127.0.0.1:3000/api/billing/status", {
+        headers: { cookie: makeAnonCookie(anon) },
+      }),
+    );
+    expect(await anonRes.json()).toMatchObject({
+      plan: "anon",
+      signedIn: false,
+      credits: { allowance: 1, used: 0, remaining: 1 },
+    });
+
+    const freeRes = await statusGet(
+      new NextRequest("http://127.0.0.1:3000/api/billing/status", {
+        headers: { cookie: makeGitHubCookie(USER) },
+      }),
+    );
+    expect(await freeRes.json()).toMatchObject({
+      plan: "free",
+      signedIn: true,
+      credits: { allowance: 3, used: 0, topUp: 0, remaining: 3 },
+      hasBillingAccount: false,
+    });
+
+    await saveBillingAccount(USER, {
+      plan: "pro",
+      periodCreditsUsed: 14,
+      periodEndsAt: addOneMonth(Date.now()),
+      topUpCredits: 50,
+      stripeCustomerId: "cus_test_123",
+      stripeSubscriptionId: "sub_test_123",
+      updatedAt: new Date().toISOString(),
+    });
+    const proRes = await statusGet(
+      new NextRequest("http://127.0.0.1:3000/api/billing/status", {
+        headers: { cookie: makeGitHubCookie(USER) },
+      }),
+    );
+    expect(await proRes.json()).toMatchObject({
+      plan: "pro",
+      signedIn: true,
+      credits: { allowance: 100, used: 14, topUp: 50, remaining: 136 },
+      hasBillingAccount: true,
+    });
+  });
+});
+
+describe("POST /api/billing/checkout", () => {
+  it("returns 401 when signed out", async () => {
+    const res = await checkoutPost(jsonRequest("/api/billing/checkout", { kind: "pro" }));
+    expect(res.status).toBe(401);
+    expect((await res.json()).code).toBe("GITHUB_AUTH_REQUIRED");
   });
 
-  it("declines a wrong card with 402 and sets no cookie", async () => {
+  it("returns 402 PRO_REQUIRED for topup on Free plan", async () => {
     const res = await checkoutPost(
-      checkoutRequest({ cardNumber: "4242 4242 4242 4242", expiry: "12/99", cvc: "123" }),
+      jsonRequest("/api/billing/checkout", { kind: "topup" }, { cookie: makeGitHubCookie() }),
     );
     expect(res.status).toBe(402);
-    expect((await res.json()).code).toBe("CARD_DECLINED");
-    expect(res.headers.get("set-cookie")).toBeNull();
+    expect(await res.json()).toMatchObject({ code: "PRO_REQUIRED", feature: "topup" });
   });
 
-  it("rejects malformed details and bad bodies with 400 and no cookie", async () => {
-    const malformed = await checkoutPost(
-      checkoutRequest({ cardNumber: "1234", expiry: "12/99", cvc: "123" }),
+  it("returns 409 ALREADY_PRO when Pro user requests pro checkout", async () => {
+    await saveBillingAccount(USER, {
+      plan: "pro",
+      periodCreditsUsed: 0,
+      periodEndsAt: addOneMonth(Date.now()),
+      topUpCredits: 0,
+      stripeCustomerId: "cus_test_1",
+      stripeSubscriptionId: "sub_test_1",
+      updatedAt: new Date().toISOString(),
+    });
+    const res = await checkoutPost(
+      jsonRequest("/api/billing/checkout", { kind: "pro" }, { cookie: makeGitHubCookie() }),
     );
-    expect(malformed.status).toBe(400);
-    expect((await malformed.json()).code).toBe("INVALID_PAYMENT_DETAILS");
-    expect(malformed.headers.get("set-cookie")).toBeNull();
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("ALREADY_PRO");
+  });
 
-    for (const body of ["not json", "[]", "null"]) {
-      const res = await checkoutPost(checkoutRequest(body));
-      expect(res.status).toBe(400);
-      expect(res.headers.get("set-cookie")).toBeNull();
+  it("returns 503 when Stripe is unset or configured with a live key without calling fetch", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    delete process.env.STRIPE_SECRET_KEY;
+    const unsetRes = await checkoutPost(
+      jsonRequest("/api/billing/checkout", { kind: "pro" }, { cookie: makeGitHubCookie() }),
+    );
+    expect(unsetRes.status).toBe(503);
+    expect((await unsetRes.json()).code).toBe("BILLING_NOT_CONFIGURED");
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    process.env.STRIPE_SECRET_KEY = "sk_live_forbiddenkey";
+    const liveRes = await checkoutPost(
+      jsonRequest("/api/billing/checkout", { kind: "pro" }, { cookie: makeGitHubCookie() }),
+    );
+    expect(liveRes.status).toBe(503);
+    expect((await liveRes.json()).code).toBe("STRIPE_LIVE_KEY_REFUSED");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("posts exact form-encoded subscription params including encoded {CHECKOUT_SESSION_ID}", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ id: "cs_test_abc123", url: "https://checkout.stripe.com/c/pay/cs_test_abc123" }),
+        { status: 200 },
+      ),
+    );
+
+    const res = await checkoutPost(
+      jsonRequest(
+        "/api/billing/checkout",
+        { kind: "pro", resume: "/projects/ws_1?resume=watch" },
+        { cookie: makeGitHubCookie() },
+      ),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({
+      url: "https://checkout.stripe.com/c/pay/cs_test_abc123",
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0]!;
+    expect(url).toBe(`${STRIPE_API_BASE}/checkout/sessions`);
+    expect(init?.method).toBe("POST");
+    const rawBody = init?.body?.toString() ?? "";
+    expect(rawBody).toContain("mode=subscription");
+    expect(rawBody).toContain(`unit_amount%5D=${BILLING.PRO_PRICE_CENTS}`);
+    expect(rawBody).toContain("recurring%5D%5Binterval%5D=month");
+    expect(rawBody).toContain(`client_reference_id=${USER}`);
+    expect(rawBody).toContain("%7BCHECKOUT_SESSION_ID%7D");
+  });
+});
+
+describe("POST /api/billing/confirm", () => {
+  it("handles happy path, idempotency, and resumes plan_required projects on Pro fulfilment", async () => {
+    const project = await createProject({ githubUserId: USER, name: "Tracked" });
+    await updateWorkspaceBackground(project.id, {
+      skipReason: "plan_required",
+      nextEligibleAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          id: "cs_test_paid123",
+          status: "complete",
+          payment_status: "paid",
+          mode: "subscription",
+          client_reference_id: USER,
+          metadata: { kind: "pro" },
+          customer: "cus_test_paid",
+          subscription: "sub_test_paid",
+          livemode: false,
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const first = await confirmPost(
+      jsonRequest(
+        "/api/billing/confirm",
+        { sessionId: "cs_test_paid123" },
+        { cookie: makeGitHubCookie(USER) },
+      ),
+    );
+    expect(first.status).toBe(200);
+    expect(await first.json()).toMatchObject({
+      fulfilled: "pro",
+      status: { plan: "pro", credits: { allowance: 100, used: 0, remaining: 100 } },
+    });
+
+    const second = await confirmPost(
+      jsonRequest(
+        "/api/billing/confirm",
+        { sessionId: "cs_test_paid123" },
+        { cookie: makeGitHubCookie(USER) },
+      ),
+    );
+    expect(second.status).toBe(200);
+    expect(await second.json()).toMatchObject({
+      fulfilled: "pro",
+      status: { plan: "pro", credits: { allowance: 100, used: 0, remaining: 100 } },
+    });
+  });
+
+  it("rejects livemode, wrong user, and incomplete sessions", async () => {
+    const cases: Array<{
+      name: string;
+      payload: Record<string, unknown>;
+      status: number;
+      code: string;
+    }> = [
+      {
+        name: "livemode",
+        payload: {
+          id: "cs_test_live1",
+          status: "complete",
+          payment_status: "paid",
+          client_reference_id: USER,
+          metadata: { kind: "pro" },
+          livemode: true,
+        },
+        status: 400,
+        code: "STRIPE_LIVE_MODE_REFUSED",
+      },
+      {
+        name: "forbidden",
+        payload: {
+          id: "cs_test_other1",
+          status: "complete",
+          payment_status: "paid",
+          client_reference_id: OTHER_USER,
+          metadata: { kind: "pro" },
+          livemode: false,
+        },
+        status: 403,
+        code: "CHECKOUT_FORBIDDEN",
+      },
+      {
+        name: "incomplete",
+        payload: {
+          id: "cs_test_open1",
+          status: "open",
+          payment_status: "unpaid",
+          client_reference_id: USER,
+          metadata: { kind: "pro" },
+          livemode: false,
+        },
+        status: 409,
+        code: "CHECKOUT_INCOMPLETE",
+      },
+    ];
+
+    for (const c of cases) {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(JSON.stringify(c.payload), { status: 200 }),
+      );
+      const res = await confirmPost(
+        jsonRequest(
+          "/api/billing/confirm",
+          { sessionId: c.payload.id },
+          { cookie: makeGitHubCookie(USER) },
+        ),
+      );
+      expect(res.status, c.name).toBe(c.status);
+      expect((await res.json()).code, c.name).toBe(c.code);
     }
   });
 });
 
-describe("GET /api/billing/entitlement", () => {
-  beforeEach(() => vi.unstubAllEnvs());
-
-  it("reports unpaid without a cookie and entitled with the issued cookie", async () => {
-    const unpaid = await entitlementGet(
-      new NextRequest("http://127.0.0.1:3000/api/billing/entitlement"),
+describe("POST /api/billing/portal", () => {
+  it("returns 404 when no billing account exists and 503 when Stripe refuses portal creation", async () => {
+    const missingRes = await portalPost(
+      jsonRequest("/api/billing/portal", {}, { cookie: makeGitHubCookie(USER) }),
     );
-    expect(await unpaid.json()).toEqual({ vertexEntitled: false });
+    expect(missingRes.status).toBe(404);
+    expect((await missingRes.json()).code).toBe("NO_BILLING_ACCOUNT");
 
-    const paid = await checkoutPost(checkoutRequest(GOOD_CARD));
-    const cookieValue = /signalspec_vertex_entitlement=([^;]+)/.exec(
-      paid.headers.get("set-cookie") ?? "",
-    )?.[1];
-    expect(cookieValue).toBeTruthy();
+    await saveBillingAccount(USER, {
+      plan: "pro",
+      periodCreditsUsed: 0,
+      periodEndsAt: addOneMonth(Date.now()),
+      topUpCredits: 0,
+      stripeCustomerId: "cus_test_portal",
+      stripeSubscriptionId: "sub_test_portal",
+      updatedAt: new Date().toISOString(),
+    });
 
-    const res = await entitlementGet(
-      new NextRequest("http://127.0.0.1:3000/api/billing/entitlement", {
-        headers: { cookie: `${SESSION_COOKIES.VERTEX_ENTITLEMENT_COOKIE}=${cookieValue}` },
-      }),
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { message: "secret internal detail" } }), { status: 400 }),
     );
-    const json = await res.json();
-    expect(json.vertexEntitled).toBe(true);
-    expect(typeof json.expiresAt).toBe("number");
-  });
-});
-
-describe("LLM routes gate Vertex AI server-side", () => {
-  it("POST /api/repos/index returns 402 VERTEX_PAYMENT_REQUIRED for unpaid vertex", async () => {
-    const res = await indexRepoPost(
-      new NextRequest("http://127.0.0.1:3000/api/repos/index", {
-        method: "POST",
-        headers: { "content-type": "application/json", [LLM_HEADERS.PROVIDER]: "vertex" },
-        body: JSON.stringify({ repoSource: "public", repoFullName: "acme/app" }),
-      }),
+    const unavailableRes = await portalPost(
+      jsonRequest("/api/billing/portal", {}, { cookie: makeGitHubCookie(USER) }),
     );
-    expect(res.status).toBe(402);
-    expect((await res.json()).code).toBe("VERTEX_PAYMENT_REQUIRED");
+    expect(unavailableRes.status).toBe(503);
+    const json = await unavailableRes.json();
+    expect(json.code).toBe("PORTAL_UNAVAILABLE");
+    expect(JSON.stringify(json)).not.toContain("secret internal detail");
   });
 });

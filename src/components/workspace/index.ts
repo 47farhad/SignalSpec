@@ -4,4 +4,4 @@ export { OpportunityQueuePane, type OpportunityQueuePaneProps } from './Opportun
 export { SolutionOptionsComparison, type SolutionOptionsComparisonProps } from './SolutionOptionsComparison';
 export { InteractiveSpecCompiler, type InteractiveSpecCompilerProps } from './InteractiveSpecCompiler';
 export { StrategyLensSwitcher, type StrategyLensSwitcherProps } from './StrategyLensSwitcher';
-export { SSEProgressRail, DEMO_REPLAY_DURATION_MS, type SSEProgressRailProps } from './SSEProgressRail';
+export { SSEProgressRail, type SSEProgressRailProps } from './SSEProgressRail';

@@ -231,7 +231,7 @@ describe('FeedbackSourcesTab & FeedbackIngestionPanel integration', () => {
 
     rerender(panel({ onRebuild, hasCredentials: false }));
     expect(screen.getByRole('button', { name: 'Rebuild issues' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Rebuild issues' })).toHaveAttribute('title', 'Needs a saved key, Vertex AI or a session key.');
+    expect(screen.getByRole('button', { name: 'Rebuild issues' })).toHaveAttribute('title', 'Needs a saved key or a session key.');
     rerender(panel({ onRebuild, rebuilding: true }));
     expect(screen.getByRole('button', { name: 'Rebuild issues' })).toHaveAttribute('title', 'Already rebuilding.');
   });

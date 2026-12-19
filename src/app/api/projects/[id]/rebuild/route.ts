@@ -1,5 +1,10 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import {
+  consumeHostedAI,
+  HostedAIError,
+  hostedAIErrorResponse,
+} from "@/lib/billing/hostedAI";
 import { DEMO_WORKSPACE_ID } from "@/lib/constants";
 import {
   buildAssembledSignalRun,
@@ -25,8 +30,6 @@ import {
   DemoRateLimitExceededError,
   ForbiddenConsumerOAuthTokenError,
   type LLMExecutionContext,
-  MissingLLMKeyError,
-  VertexPaymentRequiredError,
 } from "@/lib/llm/structuredClient";
 import {
   readAnonSession,
@@ -114,16 +117,25 @@ export async function POST(
   let llmCtx: LLMExecutionContext;
   let viaAccount = false;
   try {
-    ({ ctx: llmCtx, viaAccount } = await resolveInteractiveLLMContext(req, ghSession?.githubUserId));
+    const resolved = await resolveInteractiveLLMContext(req, ghSession?.githubUserId);
+    if (resolved.hosted) {
+      const grant = await consumeHostedAI({
+        req,
+        githubUserId: ghSession?.githubUserId,
+        anonSessionId: anonSession?.anonSessionId,
+        kind: "analysis",
+      });
+      llmCtx = grant.ctx;
+    } else {
+      llmCtx = resolved.ctx;
+      viaAccount = resolved.viaAccount;
+    }
   } catch (err) {
+    if (err instanceof HostedAIError) {
+      return hostedAIErrorResponse(err);
+    }
     if (err instanceof ForbiddenConsumerOAuthTokenError) {
       return NextResponse.json({ error: err.message, code: err.code }, { status: 400 });
-    }
-    if (err instanceof MissingLLMKeyError) {
-      return NextResponse.json({ error: err.message, code: err.code }, { status: 401 });
-    }
-    if (err instanceof VertexPaymentRequiredError) {
-      return NextResponse.json({ error: err.message, code: err.code }, { status: 402 });
     }
     if (err instanceof DemoRateLimitExceededError) {
       return NextResponse.json({ error: err.message, code: err.code }, { status: 429 });

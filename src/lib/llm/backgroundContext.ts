@@ -1,13 +1,12 @@
 /**
  * SignalSpec — Background (no user present) LLM context resolution.
  *
- * Priority: the account's opt-in saved BYOK key → server-side Vertex AI when the account
- * holds a valid mock-checkout entitlement → `null` (the project stays pending).
+ * Priority: the account's opt-in saved BYOK key (when healthy) → server-side
+ * hosted Pro Vertex AI (`DEFAULT_PROVIDER_MODELS.vertex`).
  */
 
 import { DEFAULT_PROVIDER_MODELS } from "@/lib/constants";
 import {
-  getAccountVertexEntitlement,
   loadDecryptedLLMCredential,
   recordLLMCredentialUse,
 } from "@/lib/db/llmCredentials";
@@ -19,40 +18,38 @@ import {
 /** Saved-key fingerprint per resolved context, so outcomes never touch a replaced key. */
 const savedKeyVersions = new WeakMap<LLMExecutionContext, string>();
 
-/** Vertex context for an account holding a valid mock entitlement, or `null`. */
-export async function resolveAccountVertexContext(
+/** Healthy saved BYOK key context for an account, or `null` when absent or marked with `lastError`. */
+export async function resolveSavedKeyContext(
   githubUserId: string,
-  models?: { fast?: string; deep?: string },
 ): Promise<LLMExecutionContext | null> {
-  if (!(await getAccountVertexEntitlement(githubUserId))) return null;
-  const defaults = DEFAULT_PROVIDER_MODELS.vertex;
-  return {
-    provider: "vertex",
-    apiKey: "",
-    modelFast: models?.fast || defaults.fast,
-    modelDeep: models?.deep || defaults.deep,
+  const saved = await loadDecryptedLLMCredential(githubUserId);
+  if (!saved) return null;
+  const defaults = DEFAULT_PROVIDER_MODELS[saved.provider];
+  const ctx: LLMExecutionContext = {
+    provider: saved.provider,
+    apiKey: saved.apiKey,
+    modelFast: saved.modelFast || defaults.fast,
+    modelDeep: saved.modelDeep || defaults.deep,
     usedFallbackKey: false,
   };
+  savedKeyVersions.set(ctx, saved.version);
+  return ctx;
 }
 
 export async function resolveBackgroundLLMContext(
   githubUserId: string,
-): Promise<LLMExecutionContext | null> {
-  const saved = await loadDecryptedLLMCredential(githubUserId);
-  if (saved) {
-    const defaults = DEFAULT_PROVIDER_MODELS[saved.provider];
-    const ctx: LLMExecutionContext = {
-      provider: saved.provider,
-      apiKey: saved.apiKey,
-      modelFast: saved.modelFast || defaults.fast,
-      modelDeep: saved.modelDeep || defaults.deep,
-      usedFallbackKey: false,
-    };
-    savedKeyVersions.set(ctx, saved.version);
-    return ctx;
-  }
+): Promise<LLMExecutionContext> {
+  const saved = await resolveSavedKeyContext(githubUserId);
+  if (saved) return saved;
 
-  return resolveAccountVertexContext(githubUserId);
+  const defaults = DEFAULT_PROVIDER_MODELS.vertex;
+  return {
+    provider: "vertex",
+    apiKey: "",
+    modelFast: defaults.fast,
+    modelDeep: defaults.deep,
+    usedFallbackKey: false,
+  };
 }
 
 /**

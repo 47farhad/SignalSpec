@@ -21,8 +21,6 @@ const saved: LLMCredentialMetadata = {
 interface Account {
   signedIn: boolean;
   credential: LLMCredentialMetadata | null;
-  accountVertex?: boolean;
-  expiredAt?: number;
   putResponse?: () => Response;
 }
 let account: Account;
@@ -59,13 +57,6 @@ beforeEach(() => {
         }
         if (method === 'DELETE') account.credential = null;
         return Response.json({ credential: account.credential });
-      }
-      if (url === '/api/billing/entitlement') {
-        return Response.json(
-          account.accountVertex
-            ? { vertexEntitled: true, expiresAt: Date.UTC(2027, 0, 17), accountVertexEntitled: true, accountExpiresAt: Date.UTC(2027, 0, 17) }
-            : { vertexEntitled: false, ...(account.expiredAt ? { expiredAt: account.expiredAt } : {}) },
-        );
       }
       return new Response('{}', { status: 404 });
     }),
@@ -158,12 +149,11 @@ describe('BYOKSettingsModal · saved key card', () => {
 
   it('confirms Delete inline (focus on Cancel), deletes, announces it and focuses the key field', async () => {
     account.credential = saved;
-    account.accountVertex = true;
     const { user } = await openModal();
     const card = await screen.findByRole('region', { name: 'Saved to your account' });
 
     await user.click(within(card).getByRole('button', { name: 'Delete' }));
-    expect(within(card).getByText(/Delete your saved key\? Background processing stops, unless Vertex AI takes over\./)).toBeInTheDocument();
+    expect(within(card).getByText('Delete your saved key? Background processing switches to SignalSpec AI on Pro, or stops.')).toBeInTheDocument();
     expect(within(card).getByRole('button', { name: 'Cancel' })).toHaveFocus();
     await user.click(within(card).getByRole('button', { name: 'Cancel' }));
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
@@ -184,79 +174,19 @@ describe('BYOKSettingsModal · saved key card', () => {
   });
 });
 
-describe('BYOKSettingsModal · Vertex tab', () => {
-  it('says the entitlement is saved to the account and how background processing uses it', async () => {
-    account.accountVertex = true;
-    const { user } = await openModal();
-    await user.click(screen.getByRole('radio', { name: 'Vertex AI' }));
-    expect(await screen.findByText('Vertex AI unlocked')).toBeInTheDocument();
-    expect(screen.getByText('· saved to your account')).toBeInTheDocument();
-    expect(screen.getByText('expires 2027-01-17')).toBeInTheDocument();
-    expect(screen.getByText('Used for background processing when you have no saved key.')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Clear Session Key' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Save to session' })).not.toBeInTheDocument();
-    expect(screen.queryByText(/sessionStorage only/)).not.toBeInTheDocument();
+describe('BYOKSettingsModal · providers', () => {
+  it('offers only the three BYOK providers and no card or hosted-AI panel', async () => {
+    await openModal();
+    expect(screen.getAllByRole('radio', { name: /Anthropic|Gemini|OpenAI|Vertex/ })).toHaveLength(3);
+    expect(screen.queryByRole('radio', { name: 'Vertex AI' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Card number')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Clear Session Key' })).toBeInTheDocument();
   });
 
-  it('keeps card fields on failed mock checkout and clears them on success', async () => {
-    account.signedIn = false;
-    let succeed = false;
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url === '/api/billing/entitlement') {
-          return Response.json(succeed ? { vertexEntitled: true, expiresAt: Date.UTC(2027, 0, 17) } : { vertexEntitled: false });
-        }
-        if (url === '/api/billing/mock-checkout') {
-          return succeed
-            ? Response.json({ vertexEntitled: true, expiresAt: Date.UTC(2027, 0, 17) })
-            : Response.json({ error: 'Enter the expiry as MM/YY.', code: 'INVALID_PAYMENT_DETAILS' }, { status: 400 });
-        }
-        return new Response('{}', { status: 404 });
-      }),
-    );
-    const { user } = await openModal();
-    await user.click(screen.getByRole('radio', { name: 'Vertex AI' }));
-    const card = await screen.findByLabelText('Card number');
-    const expiry = screen.getByLabelText('Expiry');
-    const cvc = screen.getByLabelText('CVC');
-    await user.type(card, '4111111111111111');
-    await user.type(expiry, '99/99');
-    await user.type(cvc, '123');
-    await user.click(screen.getByRole('button', { name: 'Pay (test mode)' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('Enter the expiry as MM/YY.');
-    expect(card).toHaveValue('4111111111111111');
-    expect(expiry).toHaveValue('99/99');
-    expect(cvc).toHaveValue('123');
-
-    succeed = true;
-    await user.click(screen.getByRole('button', { name: 'Pay (test mode)' }));
-    expect(await screen.findByText('Vertex AI unlocked')).toBeInTheDocument();
-  });
-
-  it('shows the expiration date when Vertex entitlement expired and opens directly on the Vertex tab from GlobalModalsHost', async () => {
-    account.expiredAt = Date.UTC(2027, 0, 17);
+  it('opens on the requested provider from GlobalModalsHost', async () => {
     render(<GlobalModalsHost />);
-    window.dispatchEvent(new CustomEvent(OPEN_BYOK_EVENT, { cancelable: true, detail: { provider: 'vertex' } }));
+    window.dispatchEvent(new CustomEvent(OPEN_BYOK_EVENT, { cancelable: true, detail: { provider: 'openai' } }));
     await screen.findByRole('dialog', { name: 'Bring your own key' });
-    expect(screen.getByRole('radio', { name: 'Vertex AI' })).toBeChecked();
-    const expiredNote = await screen.findByText(/Vertex AI access expired on/);
-    expect(expiredNote).toHaveTextContent('Vertex AI access expired on 2027-01-17.');
-  });
-
-  it('with a saved key, says the saved key is used first; signed out, asks to sign in', async () => {
-    account.accountVertex = true;
-    account.credential = saved;
-    const first = await openModal();
-    await first.user.click(screen.getByRole('radio', { name: 'Vertex AI' }));
-    expect(await screen.findByText('Your saved Anthropic key is used first.')).toBeInTheDocument();
-    cleanup();
-
-    account = { signedIn: false, credential: null };
-    const second = await openModal();
-    await second.user.click(screen.getByRole('radio', { name: 'Vertex AI' }));
-    expect(await screen.findByText('Sign in to use Vertex AI for background processing.')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'OpenAI' })).toBeChecked();
   });
 });

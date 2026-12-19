@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveInteractiveLLMContext } from "@/lib/ingest/helpers";
+import {
+  consumeHostedAI,
+  HostedAIError,
+  hostedAIErrorResponse,
+} from "@/lib/billing/hostedAI";
 import { INDEXER_VERSION, STAGE_0_LIMITS } from "@/lib/constants";
 import {
   buildRepoSnapshotKey,
@@ -26,8 +31,6 @@ import {
   ForbiddenConsumerOAuthTokenError,
   generateStructuredObject,
   type LLMExecutionContext,
-  MissingLLMKeyError,
-  VertexPaymentRequiredError,
 } from "@/lib/llm/structuredClient";
 import {
   createOAuthGitHubProvider,
@@ -325,27 +328,29 @@ export async function POST(req: NextRequest): Promise<Response> {
     );
   }
 
-  // 3. Pre-flight LLM credentials (BYOK headers or passcode fallback)
+  // 3. Pre-flight LLM credentials (BYOK headers -> saved key -> hosted AI)
   let llmCtx: LLMExecutionContext;
   try {
-    ({ ctx: llmCtx } = await resolveInteractiveLLMContext(req, ghSession?.githubUserId));
+    const resolved = await resolveInteractiveLLMContext(req, ghSession?.githubUserId);
+    if (resolved.hosted) {
+      const grant = await consumeHostedAI({
+        req,
+        githubUserId: ghSession?.githubUserId,
+        anonSessionId: anonSession?.anonSessionId,
+        kind: "analysis",
+      });
+      llmCtx = grant.ctx;
+    } else {
+      llmCtx = resolved.ctx;
+    }
   } catch (err) {
+    if (err instanceof HostedAIError) {
+      return hostedAIErrorResponse(err);
+    }
     if (err instanceof ForbiddenConsumerOAuthTokenError) {
       return NextResponse.json(
         { error: err.message, code: err.code },
         { status: 400 },
-      );
-    }
-    if (err instanceof MissingLLMKeyError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: 401 },
-      );
-    }
-    if (err instanceof VertexPaymentRequiredError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: 402 },
       );
     }
     if (err instanceof DemoRateLimitExceededError) {

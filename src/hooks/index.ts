@@ -15,7 +15,7 @@ export {
   type SSEStreamError,
   type UseSSEStreamResult,
 } from './useSSEStream';
-export { useVertexEntitlement, type VertexCheckoutResult, type UseVertexEntitlementResult } from './useVertexEntitlement';
+export { useBillingStatus, notifyBillingChanged, type UseBillingStatusResult } from './useBillingStatus';
 export { useWorkspaceState, type UseWorkspaceStateResult } from './useWorkspaceState';
 export {
   useFeedbackInbox,
@@ -26,10 +26,7 @@ export {
   useAccountKey,
   useProcessingMode,
   deriveProcessingMode,
-  isVertexEntitled,
-  hasInteractiveModel,
-  buildFallbackLLMHeaders,
+  ACCOUNT_CHANGED_EVENT,
   type ProcessingMode,
-  type InteractiveModelInput,
   type UseProcessingModeResult,
 } from './useAccountKey';

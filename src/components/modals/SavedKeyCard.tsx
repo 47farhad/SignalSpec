@@ -9,8 +9,6 @@ import { timeAgo } from '@/components/projects/BackgroundStatus';
 
 export interface SavedKeyCardProps {
   credential: LLMCredentialMetadata;
-  /** Vertex AI keeps background processing on after the saved key is deleted. */
-  vertexEntitled: boolean;
   onReplace: () => void;
   onDelete: () => Promise<AccountKeyResult>;
   /** Called after a successful delete (the dialog moves focus to the key field). */
@@ -18,7 +16,7 @@ export interface SavedKeyCardProps {
 }
 
 /** Saved-key metadata with Replace and an inline Delete confirm. The key itself is never shown. */
-export function SavedKeyCard({ credential, vertexEntitled, onReplace, onDelete, onDeleted }: SavedKeyCardProps) {
+export function SavedKeyCard({ credential, onReplace, onDelete, onDeleted }: SavedKeyCardProps) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +62,7 @@ export function SavedKeyCard({ credential, vertexEntitled, onReplace, onDelete, 
         {confirming ? (
           <div className="flex flex-col gap-2">
             <p className="text-meta text-fg-muted">
-              Delete your saved key? Background processing stops{vertexEntitled ? ', unless Vertex AI takes over' : ''}.
+              Delete your saved key? Background processing switches to SignalSpec AI on Pro, or stops.
             </p>
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="ghost" autoFocus onClick={() => setConfirming(false)} disabled={busy}>

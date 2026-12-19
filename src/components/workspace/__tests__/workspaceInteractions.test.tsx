@@ -46,6 +46,7 @@ const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promis
 
 beforeEach(() => {
   route.set({ issueId: 'CL-03' });
+  route.push.mockClear();
   fetchMock.mockReset();
   fetchMock.mockImplementation(async () => Response.json({ localBridgeEnabled: false }));
   vi.stubGlobal('fetch', fetchMock);
@@ -488,53 +489,46 @@ describe('option selection and decision gates', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5 · Path A 2.5s skippable onboarding replay
+// 5 · Path A demo tour
 // ---------------------------------------------------------------------------
 
-describe('Path A onboarding replay', () => {
-  const replay = () => screen.queryByRole('region', { name: 'Pipeline replay' });
+describe('Path A demo tour', () => {
+  const tour = () => screen.queryByRole('region', { name: 'Demo tour' });
 
   it('does not play unless entryMode="demo"', async () => {
     await mountShell();
-    expect(replay()).not.toBeInTheDocument();
+    expect(tour()).not.toBeInTheDocument();
   });
 
-  it('shows the 4-step replay rail and dismisses on Escape', async () => {
-    await mountShell('demo');
-    const rail = replay()!;
-    expect(rail).toBeInTheDocument();
-    expect(within(rail).getByText('RepoGraph Snapshot Hit')).toBeInTheDocument();
-    expect(within(rail).getByText('24/24 Verbatim Quotes Verified')).toBeInTheDocument();
-    expect(within(rail).getByText('4 Clusters & 2 Contradictions Mapped')).toBeInTheDocument();
-    expect(within(rail).getByText('Deterministic Lens Ranking Ready')).toBeInTheDocument();
+  it('walks Issue → Approach → Ship, opening the top issue on Next and ending on the try-it link', async () => {
+    await mountShell('demo', null);
+    expect(within(tour()!).getByText('1 of 3')).toBeInTheDocument();
+    expect(within(tour()!).getByText('The loudest problem, ranked')).toBeInTheDocument();
 
+    fireEvent.click(within(tour()!).getByRole('button', { name: 'Next' }));
+    expect(route.push).toHaveBeenCalledWith('/projects/demo-dub/issues/CL-03?entry=demo');
+    expect(within(tour()!).getByText('Pick an approach')).toBeInTheDocument();
+
+    fireEvent.click(within(tour()!).getByRole('button', { name: 'Next' }));
+    expect(within(tour()!).getByText('Ship it')).toBeInTheDocument();
+    expect(within(tour()!).getByRole('link', { name: 'Try it with my feedback' })).toHaveAttribute('href', '/#try');
+
+    fireEvent.click(within(tour()!).getByRole('button', { name: 'Done' }));
+    expect(tour()).not.toBeInTheDocument();
+  });
+
+  it('dismisses on Escape without leaving the open issue, keeping the workspace interactive', async () => {
+    await mountShell('demo');
     press('Escape');
-    expect(replay()).not.toBeInTheDocument();
-    // The workspace underneath is fully interactive straight away.
+    expect(tour()).not.toBeInTheDocument();
+    expect(route.push).not.toHaveBeenCalledWith('/projects/demo-dub');
     expect(queueOrder()).toHaveLength(4);
   });
 
-  it('dismisses on the Skip button', async () => {
+  it('dismisses on the Skip tour button', async () => {
     await mountShell('demo');
-    fireEvent.click(within(replay()!).getByRole('button', { name: /Skip/ }));
-    expect(replay()).not.toBeInTheDocument();
-  });
-
-  it('auto-completes after 2.5s', async () => {
-    vi.useFakeTimers();
-    route.set({ issueId: 'CL-03', search: 'entry=demo' });
-    render(<WorkspaceShell projectId="demo-dub" initialData={createDemoDubWorkspaceSnapshot()} />);
-    expect(replay()).toBeInTheDocument();
-
-    await act(async () => {
-      vi.advanceTimersByTime(2400);
-    });
-    expect(replay()).toBeInTheDocument();
-
-    await act(async () => {
-      vi.advanceTimersByTime(200);
-    });
-    expect(replay()).not.toBeInTheDocument();
+    fireEvent.click(within(tour()!).getByRole('button', { name: 'Skip tour' }));
+    expect(tour()).not.toBeInTheDocument();
   });
 });
 
@@ -546,8 +540,7 @@ describe('project routing', () => {
   it('selects an issue by pushing its URL and keeps the demo name as the h1 only on the overview', async () => {
     await mountShell(undefined, null);
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('dubinc/dub');
-    expect(screen.getByText('Select an issue to solve it.')).toBeInTheDocument();
-    expect(screen.getByText('Press 1 / 2 / 3 to re-rank issues by strategy lens.')).toBeInTheDocument();
+    expect(screen.getAllByRole('region', { name: 'Your top issues' }).length).toBeGreaterThan(0);
 
     selectCluster('CL-01');
     expect(route.push).toHaveBeenCalledWith('/projects/demo-dub/issues/CL-01');

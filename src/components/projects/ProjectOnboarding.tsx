@@ -2,12 +2,13 @@
 
 import { useState, type FormEvent, type ReactNode } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { Github } from 'lucide-react';
 import { PROJECT_LIMITS } from '@/lib/constants';
+import { openUpgrade } from '@/components/billing/openUpgrade';
 import { Button, Card, Input, buttonClasses } from '@/components/ui';
 import { useRequiredProjects } from '@/hooks/useProjects';
-import { projectsApi } from './projectsApi';
+import { ApiError, projectsApi } from './projectsApi';
 
 /** Centered paper card for gates and dead ends (sign-in, not found, session expired). */
 export function ProjectNotice({ title, children, actions }: { title: string; children?: ReactNode; actions?: ReactNode }) {
@@ -50,6 +51,7 @@ export function SignInNotice({ title, returnTo, oauthConfigured = true }: { titl
 export function ProjectOnboarding() {
   const ctx = useRequiredProjects();
   const router = useRouter();
+  const pathname = usePathname();
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -66,7 +68,8 @@ export function ProjectOnboarding() {
       router.push(`/projects/${encodeURIComponent(project.id)}`);
       ctx.openSettings(project.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Couldn’t create the project.');
+      if (err instanceof ApiError && err.status === 402) openUpgrade({ variant: 'feature', feature: 'projects', resume: pathname || '/projects' });
+      else setError(err instanceof Error ? err.message : 'Couldn’t create the project.');
       setBusy(false);
     }
   }

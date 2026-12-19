@@ -8,8 +8,7 @@
  *     (opt-in saved BYOK keys are stored only as owner-bound AES-256-GCM ciphertext)
  *  3. Strict private tenant cache isolation (`ownerGithubId`), lazy 24h anon expiry, 150 KB cap & Firestore `(default)` DB
  *  4. SSRF defense & cryptographic XML prompt-injection defense + Stage 0 35k token ceiling
- *  5. Exact deterministic engine math (Stages 1, 3, 4, 5), pure isomorphism, zero real payment processor/paywalls
- *     & mock-checkout card data never persisted, logged, or echoed
+ *  5. Exact deterministic engine math, pure isomorphism, Stripe test-mode only (no SDK, no live keys, no card data) & BYOK never metered
  *  6. All 4 Local Agent Bridge guardrails (`/api/local-bridge/launch`)
  */
 
@@ -1160,7 +1159,7 @@ describe("Compliance Domain 5 — Exact Deterministic Math, Isomorphism & Zero B
     ]);
   });
 
-  it("proves `src/lib/engine/*.ts` has ZERO `node:*` imports and app has ZERO real payment processor / Stripe / paywall code", async () => {
+  it("proves `src/lib/engine/*.ts` has ZERO `node:*` imports and billing stays Stripe test-mode only", async () => {
     const engineDir = path.join(SRC_ROOT, "lib", "engine");
     const engineFiles = await collectSourceFiles(engineDir, {
       excludeTests: true,
@@ -1175,71 +1174,95 @@ describe("Compliance Domain 5 — Exact Deterministic Math, Isomorphism & Zero B
       );
     }
 
-    // Zero billing / Stripe SDK / paywall / specs-remaining code in application src/
+    // (a) No Stripe SDK imports, (b) no live keys in non-test src/, (c) api.stripe.com only in constants.ts
     const allFiles = await collectSourceFiles(SRC_ROOT, { excludeTests: true });
-    const billingViolations: string[] = [];
+    const sdkViolations: string[] = [];
+    const liveKeyViolations: string[] = [];
+    const stripeHostFiles: string[] = [];
 
     for (const file of allFiles) {
-      // Exclude target-repo path classifier regexes (`constants.ts`) and Dub demo fixture data
-      if (
-        file.relPath === "lib/constants.ts" ||
-        file.relPath === "data/demoDubWorkspace.ts"
-      ) {
-        continue;
-      }
       const code = stripComments(file.content);
-      if (
-        /from\s+["']stripe["']|\b(paywall|specsRemaining|specs_remaining|creditsRemaining|stripeCheckout|createCheckoutSession)\b/i.test(
-          code,
-        )
-      ) {
-        billingViolations.push(file.relPath);
+      if (/from\s+["']stripe["']|require\(\s*["']stripe["']\s*\)/.test(code)) {
+        sdkViolations.push(file.relPath);
+      }
+      if (/\b(?:sk|rk|pk)_live_[A-Za-z0-9]/.test(code)) {
+        liveKeyViolations.push(file.relPath);
+      }
+      if (code.includes("api.stripe.com")) {
+        stripeHostFiles.push(file.relPath);
       }
     }
 
-    expect(billingViolations).toEqual([]);
+    expect(sdkViolations).toEqual([]);
+    expect(liveKeyViolations).toEqual([]);
+    expect(stripeHostFiles).toEqual(["lib/constants.ts"]);
+
+    const stripeClient = allFiles.find((f) => f.relPath === "lib/billing/stripe.ts");
+    expect(stripeClient?.content).toContain("STRIPE_API_BASE");
   });
 
-  it("keeps mock checkout card data out of storage: DB access only via the entitlement store, no console/localStorage, no card data in response or cookie", async () => {
+  it("billing never handles card data or live keys", async () => {
     const allFiles = await collectSourceFiles(SRC_ROOT, { excludeTests: true });
-    const checkoutFiles = allFiles.filter(
+    const billingFiles = allFiles.filter(
       (f) =>
         f.relPath.startsWith("app/api/billing/") ||
-        f.relPath.startsWith("lib/payments/"),
+        f.relPath.startsWith("lib/billing/"),
     );
-    expect(checkoutFiles.length).toBeGreaterThanOrEqual(3);
+    expect(billingFiles.length).toBeGreaterThanOrEqual(5);
 
-    for (const file of checkoutFiles) {
+    for (const file of billingFiles) {
       const code = stripComments(file.content);
-      expect(code, file.relPath).not.toMatch(
-        /from\s+["'](?:@\/lib\/db\/(?!llmCredentials["'])|@google-cloud\/firestore)/,
-      );
       expect(code, file.relPath).not.toMatch(/\bconsole\./);
       expect(code, file.relPath).not.toMatch(/\blocalStorage\b/);
+      expect(code, file.relPath).not.toMatch(
+        /\b(cardNumber|card_number|cvc|cvv|exp_month|exp_year)\b/i,
+      );
     }
 
-    const { POST: mockCheckoutPost } = await import(
-      "@/app/api/billing/mock-checkout/route"
-    );
-    const res = await mockCheckoutPost(
-      new NextRequest("http://127.0.0.1:3000/api/billing/mock-checkout", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          cardNumber: "4242 0042 4242 4242",
-          expiry: "12/99",
-          cvc: "737",
+    const prevStripeKey = process.env.STRIPE_SECRET_KEY;
+    const prevEncKey = process.env.SESSION_ENCRYPTION_KEY;
+    process.env.SESSION_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
+    process.env.STRIPE_SECRET_KEY = "sk_live_x";
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const { POST: checkoutPost } = await import(
+        "@/app/api/billing/checkout/route"
+      );
+      const cookie = `${SESSION_COOKIES.GITHUB_SESSION_COOKIE}=${encryptPayload({
+        githubUserId: "31337",
+        githubLogin: "auditor",
+        accessToken: "ghu_compliance_token_1234567890",
+        issuedAt: Date.now(),
+      } satisfies GitHubSessionPayload)}`;
+      const res = await checkoutPost(
+        new NextRequest("http://127.0.0.1:3000/api/billing/checkout", {
+          method: "POST",
+          headers: { cookie, "content-type": "application/json" },
+          body: JSON.stringify({ kind: "pro" }),
         }),
-      }),
-    );
-    expect(res.status).toBe(200);
-    const setCookie = res.headers.get("set-cookie") ?? "";
-    const serialized = `${setCookie}${await res.text()}`;
-    expect(setCookie).toContain(SESSION_COOKIES.VERTEX_ENTITLEMENT_COOKIE);
-    const stored = JSON.stringify(Array.from(globalThis.__signalspecMemoryDb?.docs.entries() ?? []));
-    for (const secret of ["4242004242424242", "4242 0042", "12/99", "737"]) {
-      expect(serialized).not.toContain(secret);
-      expect(stored).not.toContain(secret);
+      );
+      expect(res.status).toBe(503);
+      expect((await res.json()).code).toBe("STRIPE_LIVE_KEY_REFUSED");
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      const { resolveInteractiveLLMContext } = await import("@/lib/ingest/helpers");
+      const resolved = await resolveInteractiveLLMContext(
+        new NextRequest("http://127.0.0.1:3000/api/signals/run", {
+          method: "POST",
+          headers: {
+            [LLM_HEADERS.API_KEY]: "sk-ant-api03-byokkey1234567890",
+            [LLM_HEADERS.PROVIDER]: "anthropic",
+          },
+        }),
+        "31337",
+      );
+      expect(resolved.hosted).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevStripeKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = prevStripeKey;
+      if (prevEncKey === undefined) delete process.env.SESSION_ENCRYPTION_KEY;
+      else process.env.SESSION_ENCRYPTION_KEY = prevEncKey;
     }
   });
 });

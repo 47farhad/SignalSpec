@@ -1,11 +1,13 @@
 import { Suspense, type CSSProperties, type ReactNode } from 'react';
 import Link from 'next/link';
 import { ArrowRight, Check, EyeOff, KeyRound, Lock } from 'lucide-react';
-import { HeroActions } from '@/components/landing/HeroActions';
+import { AuthErrorNotice } from '@/components/landing/AuthErrorNotice';
 import { HeroVisual } from '@/components/landing/HeroVisual';
 import { LandingHeader, SignalSpecMark } from '@/components/landing/LandingHeader';
 import { LensDemo } from '@/components/landing/LensDemo';
 import { CountUp, InView } from '@/components/landing/Motion';
+import { PricingSection } from '@/components/landing/PricingSection';
+import { TryBox } from '@/components/landing/TryBox';
 import { buttonClasses, cn } from '@/components/ui';
 
 const DEMO_HREF = '/projects/demo-dub?entry=demo';
@@ -33,26 +35,20 @@ function Words({ text, inView, start = 0 }: { text: string; inView?: boolean; st
 const TOOLS = ['GitHub', 'Claude Code', 'Cursor', 'Anthropic', 'OpenAI', 'Gemini'] as const;
 
 const STEPS = [
+  { title: 'Paste feedback', body: 'Support chats, reviews, call notes, emails. No sign-up and no API key.' },
   {
-    title: 'Connect your repos',
-    body: 'Sign in with GitHub and pick the repos behind your product. SignalSpec gets read-only access and learns how your code fits together.',
+    title: 'See what to build',
+    body: 'Problems ranked by how many customers they cost you, each with verbatim quotes and the files it touches.',
   },
-  {
-    title: 'Drop in feedback',
-    body: 'Support chats, call notes, emails, reviews. Paste whatever you have and SignalSpec groups the duplicates, keeping every quote tied to who said it.',
-  },
-  {
-    title: 'Ship the fix',
-    body: 'Pick an approach, answer a couple of quick questions, and send a ready-to-build spec to Claude Code, Cursor, or a GitHub issue.',
-  },
+  { title: 'Ship the fix', body: 'Get a ready-to-build spec for Claude Code, Cursor or a GitHub issue.' },
 ] as const;
 
 const PROMISES = [
   { icon: Lock, title: 'Read-only access', body: 'SignalSpec can read the repos you choose. It can’t push, merge, or change a thing.' },
   {
     icon: KeyRound,
-    title: 'Your AI key, your browser',
-    body: 'Bring your own Anthropic, OpenAI, or Gemini key. It stays in your browser tab unless you choose to save it to your account.',
+    title: 'Bring your own key, free forever',
+    body: 'Prefer your own Anthropic, OpenAI or Gemini key? It’s free on every plan, never uses credits, and stays in your browser tab unless you save it.',
   },
   { icon: EyeOff, title: 'Private code is never kept', body: 'Source from private repos is read when it’s needed and never stored or logged.' },
 ] as const;
@@ -159,16 +155,17 @@ export default function HomePage() {
             id="hero-title"
             className="max-w-4xl text-balance font-display text-[44px] font-medium leading-[1.02] tracking-[-0.025em] text-fg sm:text-[64px] lg:text-[76px]"
           >
-            <Words text="Build what your customers keep asking for." />
+            <Words text="See what your customers need built next." />
           </h1>
           <p style={{ animationDelay: '450ms' }} className="mt-7 max-w-xl animate-rise text-pretty text-[17px] leading-7 text-fg-muted">
-            SignalSpec reads your customer feedback alongside your code, tells you which problem to solve next, and writes the
-            spec your coding agent needs to ship it.
+            Paste your customer feedback. SignalSpec ranks the problems by how many customers they cost you, backs each one with
+            real quotes, maps it to the files in your repo, and writes the spec your coding agent needs. Free to try, no sign-up.
           </p>
           <div style={{ animationDelay: '600ms' }} className="mt-9 animate-rise">
             <Suspense>
-              <HeroActions />
+              <AuthErrorNotice />
             </Suspense>
+            <TryBox />
           </div>
           <div className="mt-14 sm:mt-16">
             <HeroVisual />
@@ -231,6 +228,17 @@ export default function HomePage() {
           >
             <OptionsVignette />
           </Benefit>
+        </section>
+
+        <section id="pricing" aria-labelledby="pricing-title" className="mx-auto mt-32 max-w-6xl scroll-mt-20 px-5 sm:mt-40">
+          <InView>
+            <h2 id="pricing-title" className={cn(h2, 'max-w-3xl')}>
+              <Words inView text="Simple pricing. Your own key is always free." />
+            </h2>
+            <div style={wait(400)} className={cn('mt-12', reveal)}>
+              <PricingSection />
+            </div>
+          </InView>
         </section>
 
         <section id="privacy" aria-labelledby="privacy-title" className="mx-auto mt-32 max-w-6xl scroll-mt-20 px-5 sm:mt-40">

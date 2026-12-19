@@ -42,24 +42,24 @@ export function validateBYOKKey(apiKey: string): string | null {
 
 export type SaveBYOKResult = { ok: true } | { ok: false; error: string };
 
+/** `vertex` is the hosted fallback, never a BYOK provider. */
 function isProvider(value: unknown): value is LLMProviderId {
-  return typeof value === 'string' && value in DEFAULT_PROVIDER_MODELS;
+  return typeof value === 'string' && value !== 'vertex' && value in DEFAULT_PROVIDER_MODELS;
 }
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
-/** Parses stored settings; accepts a passcode-only session (empty `apiKey`) or a keyless Vertex session. */
+/** Parses stored settings; accepts a passcode-only session (empty `apiKey`). */
 function parseSettings(raw: string | null): BYOKClientSettings | null {
   if (!raw) return null;
   try {
     const value = JSON.parse(raw) as Record<string, unknown> | null;
     if (typeof value !== 'object' || value === null || !isProvider(value.provider)) return null;
-    const isVertex = value.provider === 'vertex';
-    const apiKey = !isVertex && typeof value.apiKey === 'string' ? value.apiKey : '';
-    const demoPasscode = isVertex ? undefined : optionalString(value.demoPasscode);
-    if (!apiKey && !demoPasscode && !isVertex) return null;
+    const apiKey = typeof value.apiKey === 'string' ? value.apiKey : '';
+    const demoPasscode = optionalString(value.demoPasscode);
+    if (!apiKey && !demoPasscode) return null;
     return {
       provider: value.provider,
       apiKey,
@@ -92,15 +92,13 @@ function notifyChanged(): void {
 export function buildHeadersFromSettings(settings: BYOKClientSettings | null): Record<string, string> {
   const headers: Record<string, string> = {};
   if (!settings) return headers;
-  if (settings.provider === 'vertex') {
-    headers[LLM_HEADERS.PROVIDER] = settings.provider;
-  } else if (settings.apiKey) {
+  if (settings.apiKey) {
     headers[LLM_HEADERS.API_KEY] = settings.apiKey;
     headers[LLM_HEADERS.PROVIDER] = settings.provider;
   }
   if (settings.modelFast) headers[LLM_HEADERS.MODEL_FAST] = settings.modelFast;
   if (settings.modelDeep) headers[LLM_HEADERS.MODEL_DEEP] = settings.modelDeep;
-  if (settings.demoPasscode && settings.provider !== 'vertex') headers[LLM_HEADERS.DEMO_PASSCODE] = settings.demoPasscode;
+  if (settings.demoPasscode) headers[LLM_HEADERS.DEMO_PASSCODE] = settings.demoPasscode;
   return headers;
 }
 
@@ -113,12 +111,11 @@ export function useBYOKKeys() {
   const settings = useMemo(() => parseSettings(raw), [raw]);
 
   const saveSettings = useCallback((next: BYOKClientSettings): SaveBYOKResult => {
-    const isVertex = next.provider === 'vertex';
-    const apiKey = isVertex ? '' : next.apiKey.trim();
+    const apiKey = next.apiKey.trim();
     const error = validateBYOKKey(apiKey);
     if (error) return { ok: false, error };
-    const demoPasscode = isVertex ? undefined : optionalString(next.demoPasscode);
-    if (!apiKey && !demoPasscode && !isVertex) return { ok: false, error: 'Enter an API key or a reviewer demo passcode.' };
+    const demoPasscode = optionalString(next.demoPasscode);
+    if (!apiKey && !demoPasscode) return { ok: false, error: 'Enter an API key or a reviewer demo passcode.' };
 
     const clean: BYOKClientSettings = {
       provider: next.provider,
@@ -150,7 +147,7 @@ export function useBYOKKeys() {
 
   return {
     settings,
-    hasActiveKey: Boolean(settings?.apiKey) || settings?.provider === 'vertex',
+    hasActiveKey: Boolean(settings?.apiKey),
     hasPasscode: Boolean(settings?.demoPasscode),
     saveSettings,
     clearSettings,

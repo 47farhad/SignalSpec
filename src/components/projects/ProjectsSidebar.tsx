@@ -5,14 +5,17 @@ import Link from 'next/link';
 import { useParams, usePathname, useRouter } from 'next/navigation';
 import { ArrowUpRight, ChevronRight, Github, LoaderCircle, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
 import type { ProjectListItem, ProjectRepoRef } from '@/types/signalspec';
-import { DEFAULT_PROVIDER_MODELS, DEMO_WORKSPACE_ID } from '@/lib/constants';
+import { BILLING, DEMO_WORKSPACE_ID } from '@/lib/constants';
 import { SignalSpecMark } from '@/components/landing/LandingHeader';
+import { CreditMeter } from '@/components/billing/CreditMeter';
+import { openUpgrade } from '@/components/billing/openUpgrade';
 import { Button, MonoText, buttonClasses, cn } from '@/components/ui';
+import { useBillingStatus } from '@/hooks/useBillingStatus';
 import { useBYOKKeys } from '@/hooks/useBYOKKeys';
 import { repoStatus, useRequiredProjects, type RepoIndexStatus } from '@/hooks/useProjects';
 import { sidebarGlyph, type SidebarGlyph } from './BackgroundStatus';
 import { RepoStatusDot } from './RepoChip';
-import { MANAGE_GITHUB_ACCESS_URL, projectsApi } from './projectsApi';
+import { ApiError, MANAGE_GITHUB_ACCESS_URL, projectsApi } from './projectsApi';
 
 export interface ProjectsSidebarProps {
   collapsed?: boolean;
@@ -60,6 +63,7 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
   const pathname = usePathname();
   const { projectId: activeId } = useParams<{ projectId?: string }>();
   const byok = useBYOKKeys();
+  const billing = useBillingStatus();
   const processing = ctx.processing;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState(false);
@@ -72,6 +76,16 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
   const signedIn = auth.status === 'ready' && auth.me.authenticated;
   const githubUser = auth.status === 'ready' ? auth.me.githubUser : undefined;
   const loginHref = `/api/auth/github/login?returnTo=${encodeURIComponent(pathname || '/projects')}`;
+
+  const usingOwnKey = byok.hasActiveKey || byok.hasPasscode || Boolean(processing.credential && !processing.credential.lastError);
+  /** Free plan already holds its one project; the server enforces the same limit with a 402. */
+  const projectsLocked = billing.status !== null && billing.status.plan !== 'pro' && projects.items.length >= BILLING.FREE_PROJECT_LIMIT;
+  const upgradeForProjects = () => openUpgrade({ variant: 'feature', feature: 'projects', resume: pathname || '/projects' });
+
+  function startCreating() {
+    if (projectsLocked) return upgradeForProjects();
+    setCreating(true);
+  }
 
   function stopCreating() {
     setCreating(false);
@@ -94,7 +108,12 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
       onNavigate?.();
       ctx.openSettings(project.id);
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : 'Couldn’t create the project.');
+      if (err instanceof ApiError && err.status === 402) {
+        stopCreating();
+        upgradeForProjects();
+      } else {
+        setCreateError(err instanceof Error ? err.message : 'Couldn’t create the project.');
+      }
     } finally {
       setBusy(false);
     }
@@ -110,19 +129,6 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
     ctx.openRepoGraph(projectId, repoFullName);
     onNavigate?.();
   }
-
-  function retryIndex(projectId: string, repo: ProjectRepoRef) {
-    if (!ctx.indexRepo(projectId, repo)) byok.openBYOKModal();
-  }
-
-  const saved = processing.credential;
-  const sessionLabel = byok.hasActiveKey && byok.settings ? DEFAULT_PROVIDER_MODELS[byok.settings.provider].label : byok.hasPasscode ? 'Passcode' : null;
-  const keyRejected = !sessionLabel && Boolean(saved?.lastError);
-  const vertexEntitled = processing.vertexEntitled;
-  const keyLabel =
-    sessionLabel ??
-    (saved ? (saved.lastError ? 'Key rejected' : `${DEFAULT_PROVIDER_MODELS[saved.provider].label} · saved`) : vertexEntitled ? 'Vertex AI' : 'Add key');
-  const keyDot = keyRejected ? 'bg-danger-solid' : ctx.hasCredentials || saved || vertexEntitled ? 'bg-success-solid' : 'bg-warning-solid';
 
   function renderProject(project: ListedProject, demo = false) {
     const active = project.id === activeId;
@@ -195,7 +201,7 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
                     {status === 'not_indexed' && !ctx.hasCredentials && <span className="ml-auto shrink-0 text-meta text-fg-subtle">Not indexed</span>}
                   </button>
                   {(status === 'failed' || (status === 'not_indexed' && ctx.hasCredentials)) && (
-                    <Button size="sm" variant="ghost" className="h-6 px-1.5" onClick={() => retryIndex(project.id, repo)}>
+                    <Button size="sm" variant="ghost" className="h-6 px-1.5" onClick={() => ctx.indexRepo(project.id, repo)}>
                       {status === 'failed' ? 'Failed · Retry' : 'Index'}
                     </Button>
                   )}
@@ -255,8 +261,8 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
           type="button"
           aria-label="New project"
           onClick={() => {
-            onToggleCollapsed?.();
-            setCreating(true);
+            if (!projectsLocked) onToggleCollapsed?.();
+            startCreating();
           }}
           className="focus-ring inline-flex size-7 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-hover hover:text-fg"
         >
@@ -290,7 +296,7 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
                 ref={plusRef}
                 type="button"
                 aria-label="New project"
-                onClick={() => setCreating(true)}
+                onClick={startCreating}
                 className="focus-ring inline-flex size-6 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-hover hover:text-fg"
               >
                 <Plus className="size-3.5" aria-hidden="true" />
@@ -346,10 +352,17 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
       </div>
 
       <div className="sticky bottom-0 flex flex-col gap-1 border-t border-line bg-canvas px-3 py-2">
-        <Button size="sm" variant="ghost" className="justify-start" onClick={byok.openBYOKModal} title="Bring your own key">
-          <span aria-hidden="true" className={cn('size-1.5 rounded-full', keyDot)} />
-          {keyLabel}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1">
+          <CreditMeter status={billing.status} usingOwnKey={usingOwnKey} />
+          <Link
+            href="/settings"
+            onClick={onNavigate}
+            className="focus-ring inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-meta text-fg-muted hover:bg-surface-hover hover:text-fg"
+          >
+            <Settings className="size-3.5" aria-hidden="true" />
+            Settings
+          </Link>
+        </div>
         {signedIn && githubUser ? (
           <details className="relative">
             <summary className="focus-ring flex h-7 cursor-pointer list-none items-center gap-2 rounded-md px-2 text-meta text-fg-muted hover:bg-surface-hover hover:text-fg">
@@ -371,10 +384,13 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
           </details>
         ) : (
           auth.status === 'ready' && (
-            <a href={loginHref} className={buttonClasses('secondary', 'sm')}>
-              <Github className="size-3.5" aria-hidden="true" />
-              Sign in with GitHub
-            </a>
+            <>
+              <p className="px-1 text-meta text-fg-subtle">Projects you start without signing in are kept for 24 hours.</p>
+              <a href={loginHref} className={buttonClasses('secondary', 'sm')}>
+                <Github className="size-3.5" aria-hidden="true" />
+                Sign in with GitHub
+              </a>
+            </>
           )
         )}
       </div>

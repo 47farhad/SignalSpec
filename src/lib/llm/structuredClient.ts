@@ -2,7 +2,7 @@
  * SignalSpec — Stateless BYOK Multi-Provider Structured LLM Client
  *
  * Uses Vercel AI SDK (`generateObject`) across Anthropic, Google Gemini, OpenAI,
- * and Vertex AI (ADC auth, gated by the server-verified mock paid entitlement cookie).
+ * and server-side Vertex AI (ADC auth, routed via hosted-AI metering when no key is sent).
  * Enforces:
  *  - Strict stateless per-request BYOK header transport (never persisted)
  *  - Forbidden `claude.ai` consumer OAuth session token guard (`sk-ant-oat...`, `CLAUDE_CODE_OAUTH_TOKEN`)
@@ -27,7 +27,6 @@ import {
 } from "@/lib/constants";
 import { consumeFallbackRateLimit } from "@/lib/db/firestore";
 import {
-  readVertexEntitlement,
   redactSecrets,
   verifyBearerTokenConstantTime,
 } from "@/lib/security/crypto";
@@ -68,18 +67,6 @@ export class MissingLLMKeyError extends Error {
   ) {
     super(message);
     this.name = "MissingLLMKeyError";
-  }
-}
-
-export class VertexPaymentRequiredError extends Error {
-  readonly status = 402 as const;
-  readonly code = "VERTEX_PAYMENT_REQUIRED" as const;
-
-  constructor(
-    message = "Vertex AI is a paid feature. Complete the test-mode checkout in LLM Settings to unlock it.",
-  ) {
-    super(message);
-    this.name = "VertexPaymentRequiredError";
   }
 }
 
@@ -150,11 +137,12 @@ function inferProviderFromKey(apiKey: string): LLMProviderId {
   return "anthropic";
 }
 
-function extractClientIp(req: NextRequest): string {
+export function extractClientIp(req: NextRequest): string {
   const xff = req.headers.get("x-forwarded-for");
   if (xff) {
-    const firstHop = xff.split(",")[0]?.trim();
-    if (firstHop) return firstHop;
+    // The right-most hop is appended by Cloud Run's front end; earlier hops are client-controlled.
+    const lastHop = xff.split(",").at(-1)?.trim();
+    if (lastHop) return lastHop;
   }
   const realIp = req.headers.get("x-real-ip")?.trim();
   if (realIp) return realIp;
@@ -166,12 +154,11 @@ function extractClientIp(req: NextRequest): string {
  *
  * Order of precedence:
  *  1. Reject forbidden `claude.ai` consumer OAuth session tokens with HTTP 400.
- *  2. `X-LLM-Provider: vertex` requires a valid encrypted entitlement cookie
- *     (else `VertexPaymentRequiredError`, HTTP 402); any API key is ignored.
- *  3. Use caller's BYOK `X-LLM-Api-Key` + `X-LLM-Provider` + optional tier overrides.
- *  4. If `X-LLM-Api-Key` is absent, verify optional `X-Demo-Passcode` against
+ *  2. Use caller's BYOK `X-LLM-Api-Key` + `X-LLM-Provider` + optional tier overrides.
+ *  3. If `X-LLM-Api-Key` is absent, verify optional `X-Demo-Passcode` against
  *     `DEMO_PASSCODE` in constant time and enforce Firestore fallback rate limits.
- *  5. Otherwise throw `MissingLLMKeyError` (HTTP 401).
+ *  4. Otherwise throw `MissingLLMKeyError` (HTTP 401). (A `vertex` provider header
+ *     without an API key is treated as "no key" so callers fall back to hosted AI.)
  */
 export async function resolveLLMExecutionContext(
   req: NextRequest,
@@ -187,20 +174,6 @@ export async function resolveLLMExecutionContext(
 
   if (isForbiddenConsumerOAuthToken(rawApiKey)) {
     throw new ForbiddenConsumerOAuthTokenError();
-  }
-
-  if (rawProvider === "vertex") {
-    if (!readVertexEntitlement(req)) {
-      throw new VertexPaymentRequiredError();
-    }
-    const vertexDefaults = DEFAULT_PROVIDER_MODELS.vertex;
-    return {
-      provider: "vertex",
-      apiKey: "",
-      modelFast: rawModelFast || vertexDefaults.fast,
-      modelDeep: rawModelDeep || vertexDefaults.deep,
-      usedFallbackKey: false,
-    };
   }
 
   if (rawApiKey.length > 0) {

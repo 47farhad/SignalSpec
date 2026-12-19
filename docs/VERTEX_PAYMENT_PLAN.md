@@ -1,3 +1,5 @@
+> **Superseded by [`ONBOARDING_AND_MONETIZATION.md`](ONBOARDING_AND_MONETIZATION.md) (2026-12-19).**
+
 # Vertex AI + Mock Paid Entitlement — Implementation Plan
 
 Status: planned 2026-12-16. Scope: (1) GCP budget alert, (2) Vertex AI provider via ADC, (3) server-enforced mock-payment entitlement gating `provider === "vertex"`.

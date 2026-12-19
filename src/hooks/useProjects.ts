@@ -37,7 +37,7 @@ export interface ProjectsContextValue {
   indexStream: UseSSEStreamResult;
   activeIndexKey: string | null;
   hasCredentials: boolean;
-  /** Shared account-key + Vertex entitlement state for sidebar and shell consumers. */
+  /** Shared account-key + plan/processing-mode state for sidebar and shell consumers. */
   processing: UseProcessingModeResult;
   /** Projects with a local interactive run or observed processing/rebuilding state. */
   processingProjects: Record<string, boolean>;

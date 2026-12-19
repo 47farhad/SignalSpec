@@ -4,7 +4,6 @@ import { z } from "zod";
 import {
   DEFAULT_PROVIDER_MODELS,
   LLM_HEADERS,
-  SESSION_COOKIES,
   STAGE_0_LIMITS,
 } from "@/lib/constants";
 import { resetMemoryDbForTests } from "@/lib/db/firestore";
@@ -26,12 +25,7 @@ import {
   MissingLLMKeyError,
   resolveLLMExecutionContext,
   setMockStructuredGeneratorForTests,
-  VertexPaymentRequiredError,
 } from "@/lib/llm/structuredClient";
-import {
-  createVertexEntitlementPayload,
-  encryptPayload,
-} from "@/lib/security/crypto";
 import type { RepoGraph } from "@/types/signalspec";
 
 function makeRequest(headers: Record<string, string> = {}): NextRequest {
@@ -209,78 +203,37 @@ describe("structuredClient.ts — BYOK Auth, Forbidden OAuth Guard, Fallback Rat
     expect(googleCtx.modelDeep).toBe(DEFAULT_PROVIDER_MODELS.google.deep);
   });
 
-  describe("Vertex AI paid entitlement gating", () => {
-    const vertexHeaders = { [LLM_HEADERS.PROVIDER]: "vertex" };
-    const cookieFor = (sealed: string) => ({
-      ...vertexHeaders,
-      cookie: `${SESSION_COOKIES.VERTEX_ENTITLEMENT_COOKIE}=${sealed}`,
-    });
+  it("treats X-LLM-Provider: vertex without an API key as no key (MissingLLMKeyError)", async () => {
+    const req = makeRequest({ [LLM_HEADERS.PROVIDER]: "vertex" });
+    await expect(resolveLLMExecutionContext(req)).rejects.toThrow(
+      MissingLLMKeyError,
+    );
 
-    it("throws 402 VertexPaymentRequiredError without an entitlement cookie", async () => {
-      const req = makeRequest(vertexHeaders);
-      await expect(resolveLLMExecutionContext(req)).rejects.toThrow(
-        VertexPaymentRequiredError,
+    // An API key sent with provider=vertex is still resolved via key inference
+    const withKey = makeRequest({
+      [LLM_HEADERS.PROVIDER]: "vertex",
+      [LLM_HEADERS.API_KEY]: "AIzaSyTestKey123456789012345678901234567",
+    });
+    const ctx = await resolveLLMExecutionContext(withKey);
+    expect(ctx.provider).toBe("google");
+    expect(ctx.apiKey).toBe("AIzaSyTestKey123456789012345678901234567");
+  });
+
+  it("leaves BYOK anthropic/google/openai working without any entitlement cookie", async () => {
+    for (const [provider, key] of [
+      ["anthropic", "sk-ant-api03-validconsolekey1234567890"],
+      ["google", "AIzaSyTestKey123456789012345678901234567"],
+      ["openai", "sk-proj-validopenaikey1234567890"],
+    ] as const) {
+      const ctx = await resolveLLMExecutionContext(
+        makeRequest({
+          [LLM_HEADERS.API_KEY]: key,
+          [LLM_HEADERS.PROVIDER]: provider,
+        }),
       );
-      await expect(resolveLLMExecutionContext(req)).rejects.toMatchObject({
-        status: 402,
-        code: "VERTEX_PAYMENT_REQUIRED",
-      });
-    });
-
-    it("ignores any API key sent with vertex and still requires payment", async () => {
-      const req = makeRequest({
-        ...vertexHeaders,
-        [LLM_HEADERS.API_KEY]: "AIzaSyTestKey123456789012345678901234567",
-      });
-      await expect(resolveLLMExecutionContext(req)).rejects.toThrow(
-        VertexPaymentRequiredError,
-      );
-    });
-
-    it("resolves a keyless vertex context with defaults for a valid entitlement", async () => {
-      const sealed = encryptPayload(createVertexEntitlementPayload());
-      const ctx = await resolveLLMExecutionContext(makeRequest(cookieFor(sealed)));
-      expect(ctx).toEqual({
-        provider: "vertex",
-        apiKey: "",
-        modelFast: DEFAULT_PROVIDER_MODELS.vertex.fast,
-        modelDeep: DEFAULT_PROVIDER_MODELS.vertex.deep,
-        usedFallbackKey: false,
-      });
-    });
-
-    it("rejects expired and tampered entitlement cookies", async () => {
-      const expired = encryptPayload({
-        ...createVertexEntitlementPayload(),
-        expiresAt: Date.now() - 1000,
-      });
-      await expect(
-        resolveLLMExecutionContext(makeRequest(cookieFor(expired))),
-      ).rejects.toThrow(VertexPaymentRequiredError);
-
-      const valid = encryptPayload(createVertexEntitlementPayload());
-      const tampered = `${valid.slice(0, -2)}${valid.endsWith("AA") ? "BB" : "AA"}`;
-      await expect(
-        resolveLLMExecutionContext(makeRequest(cookieFor(tampered))),
-      ).rejects.toThrow(VertexPaymentRequiredError);
-    });
-
-    it("leaves BYOK anthropic/google/openai working without any entitlement cookie", async () => {
-      for (const [provider, key] of [
-        ["anthropic", "sk-ant-api03-validconsolekey1234567890"],
-        ["google", "AIzaSyTestKey123456789012345678901234567"],
-        ["openai", "sk-proj-validopenaikey1234567890"],
-      ] as const) {
-        const ctx = await resolveLLMExecutionContext(
-          makeRequest({
-            [LLM_HEADERS.API_KEY]: key,
-            [LLM_HEADERS.PROVIDER]: provider,
-          }),
-        );
-        expect(ctx.provider).toBe(provider);
-        expect(ctx.apiKey).toBe(key);
-      }
-    });
+      expect(ctx.provider).toBe(provider);
+      expect(ctx.apiKey).toBe(key);
+    }
   });
 
   it("throws 401 MissingLLMKeyError when neither BYOK key nor valid passcode is present", async () => {
@@ -308,7 +261,7 @@ describe("structuredClient.ts — BYOK Auth, Forbidden OAuth Guard, Fallback Rat
     for (let i = 0; i < 3; i++) {
       const okReq = makeRequest({
         [LLM_HEADERS.DEMO_PASSCODE]: "judge-secret-2026",
-        "x-forwarded-for": "198.51.100.10, 10.0.0.1",
+        "x-forwarded-for": "10.0.0.1, 198.51.100.10",
       });
       const ctx = await resolveLLMExecutionContext(okReq);
       expect(ctx.provider).toBe("google");

@@ -32,7 +32,7 @@ export interface FeedbackIngestionPanelProps {
   pendingCount: number;
   storedCount: number;
   retentionDays: number;
-  /** A model is available for an interactive run (session key, saved key or Vertex AI). */
+  /** A model is available for an interactive run (session key, saved key or hosted AI). */
   hasCredentials: boolean;
   isStreaming: boolean;
   /** A rebuild is already running. */
@@ -187,7 +187,7 @@ export function FeedbackIngestionPanel({
     : !repoIndexed
       ? 'Index at least one repository first.'
       : null;
-  const noModelReason = 'Needs a saved key, Vertex AI or a session key.';
+  const noModelReason = 'Needs a saved key or a session key.';
   const canProcess = !blockedReason && (submission !== null || waiting > 0) && !overLimit && !isStreaming;
   const canAdd = !readOnly && submission !== null && !overLimit && !adding;
   const rebuildReason = readOnly ? demoReason : rebuilding ? 'Already rebuilding.' : !hasCredentials ? noModelReason : null;

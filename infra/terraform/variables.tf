@@ -57,8 +57,9 @@ variable "active_optional_secrets" {
         "GITHUB_CLIENT_SECRET",
         "DEMO_FALLBACK_GEMINI_KEY",
         "DEMO_PASSCODE",
+        "STRIPE_SECRET_KEY",
       ], s)
     ])
-    error_message = "active_optional_secrets may only contain: GITHUB_PUBLIC_PAT, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, DEMO_FALLBACK_GEMINI_KEY, DEMO_PASSCODE."
+    error_message = "active_optional_secrets may only contain: GITHUB_PUBLIC_PAT, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, DEMO_FALLBACK_GEMINI_KEY, DEMO_PASSCODE, STRIPE_SECRET_KEY."
   }
 }

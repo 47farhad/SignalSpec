@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { PROJECT_LIMITS } from "@/lib/constants";
+import { isProActive, proRequiredResponse } from "@/lib/billing/plan";
+import { BILLING, PROJECT_LIMITS } from "@/lib/constants";
 import { createProject, listProjectsForUser } from "@/lib/db/firestore";
 import type {
   ListProjectsResponse,
@@ -64,8 +65,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   try {
     const repos = (parsed.data.repos ?? []).map(normalizeProjectRepoInput);
+    const uid = auth.session.githubUserId;
+    if (!(await isProActive(uid))) {
+      const existing = await listProjectsForUser(uid);
+      if (existing.length >= BILLING.FREE_PROJECT_LIMIT) {
+        return proRequiredResponse("projects");
+      }
+      if (repos.some((r) => r.repoSource === "oauth")) {
+        return proRequiredResponse("private_repos");
+      }
+    }
     const project = await createProject({
-      githubUserId: auth.session.githubUserId,
+      githubUserId: uid,
       name: parsed.data.name,
       repos,
       activeLens: parsed.data.activeLens,
