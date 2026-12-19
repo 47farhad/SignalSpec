@@ -35,7 +35,10 @@ function Words({ text, inView, start = 0 }: { text: string; inView?: boolean; st
 const TOOLS = ['GitHub', 'Claude Code', 'Cursor', 'Anthropic', 'OpenAI', 'Gemini'] as const;
 
 const STEPS = [
-  { title: 'Paste feedback', body: 'Support chats, reviews, call notes, emails. No sign-up and no API key.' },
+  {
+    title: 'Feedback',
+    body: 'Ingested automatically from support chats, reviews, call notes, and emails—or paste a batch to try it right away.',
+  },
   {
     title: 'See what to build',
     body: 'Problems ranked by how many customers they cost you, each with verbatim quotes and the files it touches.',
@@ -150,14 +153,14 @@ export default function HomePage() {
     <div className="landing">
       <LandingHeader />
       <main>
-        <section aria-labelledby="hero-title" className="mx-auto max-w-6xl px-5 pt-16 sm:pt-24">
+        <section aria-labelledby="hero-title" className="mx-auto max-w-6xl px-5 pt-14 sm:pt-20">
           <h1
             id="hero-title"
             className="max-w-4xl text-balance font-display text-[44px] font-medium leading-[1.02] tracking-[-0.025em] text-fg sm:text-[64px] lg:text-[76px]"
           >
             <Words text="See what your customers need built next." />
           </h1>
-          <p style={{ animationDelay: '450ms' }} className="mt-7 max-w-xl animate-rise text-pretty text-[17px] leading-7 text-fg-muted">
+          <p style={{ animationDelay: '450ms' }} className="mt-6 max-w-2xl animate-rise text-pretty text-[17px] leading-7 text-fg-muted">
             Paste your customer feedback. SignalSpec ranks the problems by how many customers they cost you, backs each one with
             real quotes, maps it to the files in your repo, and writes the spec your coding agent needs. Free to try, no sign-up.
           </p>
@@ -167,7 +170,7 @@ export default function HomePage() {
             </Suspense>
             <TryBox />
           </div>
-          <div className="mt-14 sm:mt-16">
+          <div className="mt-10 sm:mt-12">
             <HeroVisual />
           </div>
           <div className="mt-10 flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-10">
@@ -290,7 +293,7 @@ export default function HomePage() {
             <SignalSpecMark />
             <span className="font-semibold tracking-tight">SignalSpec</span>
           </span>
-          <span>For small teams building with AI coding agents.</span>
+          <span>For teams building with AI coding agents.</span>
         </div>
       </footer>
     </div>
