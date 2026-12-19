@@ -1,0 +1,298 @@
+[
+  {
+    "provider": "intercom",
+    "externalId": "nlf-card-01",
+    "channelName": "support-inbox",
+    "authorId": "maya.qureshi@fast-lit.example",
+    "segment": "enterprise",
+    "text": "Our 18 delegates from FAST Literary Society opened their attendee cards on /card/[id] and three of the longer names are clipped off the right edge when saving the PNG. We cannot hand out cropped gate passes at registration."
+  },
+  {
+    "provider": "discord",
+    "externalId": "nlf-card-02",
+    "channelName": "delegate-help",
+    "authorId": "hamza.tariq@lums-debate.example",
+    "segment": "default",
+    "text": "On iPhone Safari, hitting Print on my digital NLF card opens a blank second page and cuts off the QR code near the bottom margin. Is there a direct Download PNG button instead?"
+  },
+  {
+    "provider": "zendesk",
+    "externalId": "nlf-card-03",
+    "channelName": "ticket-queue",
+    "authorId": "sana.malik@giki-arts.example",
+    "segment": "enterprise",
+    "text": "Blocking issue before arrival: when we try to save delegate cards for our society delegation from /card/[id], the generated card image fails to scale down long society names and overlaps the QR border."
+  },
+  {
+    "provider": "slack",
+    "externalId": "nlf-card-04",
+    "channelName": "#nlf-registration-ops",
+    "authorId": "omer.farooq@nust-ops.example",
+    "segment": "default",
+    "text": "Delegates keep messaging us asking how to save their card offline before Day 1 because the Print button prints the browser header/footer URLs and shrinks the QR too small to scan quickly."
+  },
+  {
+    "provider": "discord",
+    "externalId": "nlf-card-05",
+    "channelName": "delegate-help",
+    "authorId": "zainab.ali@ku-writers.example",
+    "segment": "default",
+    "text": "My card page loads fine, but I don't see a clear 'Download Image' button on mobile — I took a screenshot and my notification bar covered the top serial number."
+  },
+  {
+    "provider": "intercom",
+    "externalId": "nlf-card-06",
+    "channelName": "support-inbox",
+    "authorId": "danish.khan@iba-lit.example",
+    "segment": "default",
+    "text": "The printable card layout on Android Chrome stretches past one page and leaves the QR code split across pages. Please lock the print stylesheet to a single clean card."
+  },
+  {
+    "provider": "zendesk",
+    "externalId": "nlf-card-07",
+    "channelName": "ticket-queue",
+    "authorId": "hira.noman@pu-english.example",
+    "segment": "default",
+    "text": "Urgent: two of my society members have hyphenated last names and the card image route clips the final letters. We need auto-wrapping or smaller font sizing for long names."
+  },
+  {
+    "provider": "slack",
+    "externalId": "nlf-card-08",
+    "channelName": "#nlf-gate-team",
+    "authorId": "farhan.raza@nlf-volunteers.example",
+    "segment": "default",
+    "text": "About 1 in 10 attendees at our rehearsal arrived with a blurry screenshot of their card because there's no obvious Download PNG button next to Print. That slows down the gate queue."
+  },
+  {
+    "provider": "intercom",
+    "externalId": "nlf-card-09-dup",
+    "channelName": "support-inbox",
+    "authorId": "maya.qureshi@fast-lit.example",
+    "segment": "enterprise",
+    "text": "Following up again — our FAST Literary Society delegates still have long names getting clipped on the saved card image from /card/[id], and gate passes look broken."
+  },
+  {
+    "provider": "discord",
+    "externalId": "nlf-card-10-dup",
+    "channelName": "delegate-help",
+    "authorId": "hamza.tariq@lums-debate.example",
+    "segment": "default",
+    "text": "Same thing as yesterday on iPhone Safari: printing the digital card spawns a blank page and clips the QR code. Really need a clean Download PNG button."
+  },
+  {
+    "provider": "slack",
+    "externalId": "nlf-reg-01",
+    "channelName": "#nlf-registration-ops",
+    "authorId": "ayesha.siddiqui@bnu-media.example",
+    "segment": "enterprise",
+    "text": "On /register, the clash notice is only a warning banner. Two of our delegates accidentally booked overlapping Day 2 modules and paid before realizing they cannot attend both — please HARD BLOCK conflicting module selections at checkout."
+  },
+  {
+    "provider": "zendesk",
+    "externalId": "nlf-reg-02",
+    "channelName": "ticket-queue",
+    "authorId": "usman.javed@comsats-lit.example",
+    "segment": "default",
+    "text": "Please prevent registration submission when two selected modules share the same time slot. Right now the ClashNotice lets people submit anyway and our liaison team has to manually refund and move them."
+  },
+  {
+    "provider": "intercom",
+    "externalId": "nlf-reg-03",
+    "channelName": "support-inbox",
+    "authorId": "nimra.hassan@lcwu-arts.example",
+    "segment": "enterprise",
+    "text": "Do NOT hard-block overlapping modules on /register! We register one institution delegation of 12 people where different team members attend different simultaneous modules. We need to override the clash warning and assign slots in TeamAssignments."
+  },
+  {
+    "provider": "discord",
+    "externalId": "nlf-reg-04",
+    "channelName": "delegate-help",
+    "authorId": "saad.mehmood@uet-debates.example",
+    "segment": "default",
+    "text": "Wait — I'm registering with 3 friends and we intentionally picked two modules at the same hour because two of us are doing Essay and two are doing Painting. Blocking clashes completely would break group signups."
+  },
+  {
+    "provider": "intercom",
+    "externalId": "nlf-reg-05",
+    "channelName": "support-inbox",
+    "authorId": "maham.iqbal@kinnaird-lit.example",
+    "segment": "default",
+    "text": "In the RosterEditor on /register, if I mistype a team member's email and hit Next, the whole step resets the institution cascade dropdown back to empty."
+  },
+  {
+    "provider": "zendesk",
+    "externalId": "nlf-reg-06",
+    "channelName": "ticket-queue",
+    "authorId": "talha.rafiq@iiui-urdu.example",
+    "segment": "default",
+    "text": "Solo delegates shouldn't be allowed to pick two overlapping modules, it's confusing and causes refund requests. At minimum add an explicit checkbox acknowledging the clash if it stays allowed."
+  },
+  {
+    "provider": "slack",
+    "externalId": "nlf-reg-07",
+    "channelName": "#nlf-registration-ops",
+    "authorId": "rabia.aziz@nlf-liaison.example",
+    "segment": "default",
+    "text": "InstituteCascade search is missing a few newly added partner colleges unless you type the exact hyphenation. Adding fuzzy substring matching would cut support DMs in half."
+  },
+  {
+    "provider": "discord",
+    "externalId": "nlf-reg-08",
+    "channelName": "delegate-help",
+    "authorId": "ali.haider@qau-readers.example",
+    "segment": "default",
+    "text": "When using /join/[key] to join an existing team, the page doesn't show which modules are already assigned to my slot until after I submit."
+  },
+  {
+    "provider": "slack",
+    "externalId": "nlf-scan-01",
+    "channelName": "#nlf-gate-team",
+    "authorId": "kamran.sheikh@nlf-volunteers.example",
+    "segment": "default",
+    "text": "In the admin /scan page, after scanning a delegate QR code on mobile, the camera stays frozen on the green toast for ~3 seconds before re-arming. With 400 people queuing at Gate 2 that feels painfully slow."
+  },
+  {
+    "provider": "slack",
+    "externalId": "nlf-scan-02",
+    "channelName": "#nlf-gate-team",
+    "authorId": "fatima.noor@nlf-volunteers.example",
+    "segment": "default",
+    "text": "When a delegate scans a second time, /scan just says 'Already scanned' without a clear big timestamp. Volunteers need to instantly see whether it was 2 minutes ago (accidental double-tap) or 6 hours ago (shared pass)."
+  },
+  {
+    "provider": "zendesk",
+    "externalId": "nlf-scan-03",
+    "channelName": "ticket-queue",
+    "authorId": "junaid.akram@nlf-ops.example",
+    "segment": "enterprise",
+    "text": "During peak load on spotty campus Wi-Fi, the sticker count on /scan temporarily drifted out of sync with the backend count after two rapid failed scans."
+  },
+  {
+    "provider": "intercom",
+    "externalId": "nlf-scan-04",
+    "channelName": "support-inbox",
+    "authorId": "sadia.younas@nlf-volunteers.example",
+    "segment": "default",
+    "text": "Can we get a distinct audio chime for valid vs already-scanned vs invalid QR on /scan? Looking down at the phone screen for every single person hurts throughput."
+  },
+  {
+    "provider": "slack",
+    "externalId": "nlf-scan-05",
+    "channelName": "#nlf-gate-team",
+    "authorId": "hassan.nawaz@nlf-volunteers.example",
+    "segment": "default",
+    "text": "If you switch from the rear camera to torch mode on Android Chrome, /scan occasionally stops decoding until you hard-refresh the tab."
+  },
+  {
+    "provider": "slack",
+    "externalId": "nlf-scan-06",
+    "channelName": "#nlf-gate-team",
+    "authorId": "zoya.khalid@nlf-ops.example",
+    "segment": "default",
+    "text": "After marking a pass invalid at the gate, volunteers want a quick 'Open in /registrations' link right from the scan result drawer instead of typing the serial manually."
+  },
+  {
+    "provider": "discord",
+    "externalId": "nlf-hoodie-01",
+    "channelName": "team-hoodies",
+    "authorId": "arsalan.mir@nlf-exec.example",
+    "segment": "default",
+    "text": "On the hoodie exchange board (SupplyDemandBoard), I just want to see Director size L swaps — right now I have to visually scan through every Executive and Deputy Director row."
+  },
+  {
+    "provider": "slack",
+    "externalId": "nlf-hoodie-02",
+    "channelName": "#nlf-exec-chat",
+    "authorId": "mehwish.bano@nlf-exec.example",
+    "segment": "default",
+    "text": "The MatchStatusBanner showed me a 3-way swap triangle, which is super cool, but it isn't clear whether the other two people have already agreed or if I need to message them myself."
+  },
+  {
+    "provider": "discord",
+    "externalId": "nlf-hoodie-03",
+    "channelName": "team-hoodies",
+    "authorId": "rehan.qadri@nlf-dd.example",
+    "segment": "default",
+    "text": "Adding a one-click 'Copy swap message' button next to a match would save us from retyping who gives what size to whom in WhatsApp groups."
+  },
+  {
+    "provider": "intercom",
+    "externalId": "nlf-hoodie-04",
+    "channelName": "support-inbox",
+    "authorId": "kiran.shah@nlf-dir.example",
+    "segment": "default",
+    "text": "Once I complete a hoodie swap in person, I had trouble finding where to mark my listing as resolved so people stop pinging me for a size M I already traded."
+  },
+  {
+    "provider": "discord",
+    "externalId": "nlf-hoodie-05",
+    "channelName": "team-hoodies",
+    "authorId": "taha.bukhari@nlf-exec.example",
+    "segment": "default",
+    "text": "On small Android screens, the role tabs (Executive / Deputy Director / Director) wrap onto two lines awkwardly in the SupplyDemandBoard header."
+  },
+  {
+    "provider": "zendesk",
+    "externalId": "nlf-cert-01",
+    "channelName": "ticket-queue",
+    "authorId": "amna.rehman@szabist-lit.example",
+    "segment": "default",
+    "text": "On the public certificate page /c/[code], a couple of participants noticed their society name uses abbreviations instead of the full name shown on their registration."
+  },
+  {
+    "provider": "intercom",
+    "externalId": "nlf-cert-02",
+    "channelName": "support-inbox",
+    "authorId": "imran.latif@fcu-drama.example",
+    "segment": "default",
+    "text": "The certificate verification link works, but when shared on LinkedIn it has no preview image or clean meta title showing the festival name."
+  },
+  {
+    "provider": "discord",
+    "externalId": "nlf-cert-03",
+    "channelName": "delegate-help",
+    "authorId": "mariam.altaf@nust-s3h.example",
+    "segment": "default",
+    "text": "Would be nice if /find also linked directly to a delegate's certificate once issued, instead of making people search their email for the /c/[code] URL."
+  },
+  {
+    "provider": "slack",
+    "externalId": "nlf-cert-04",
+    "channelName": "#nlf-registration-ops",
+    "authorId": "adeel.zafar@nlf-ops.example",
+    "segment": "default",
+    "text": "In /certificates admin view, let us filter by 'email bounced' so we know which participants never received their certificate link."
+  },
+  {
+    "provider": "discord",
+    "externalId": "nlf-noise-01",
+    "channelName": "delegate-help",
+    "authorId": "anon.1@example",
+    "segment": "default",
+    "text": "+1"
+  },
+  {
+    "provider": "slack",
+    "externalId": "nlf-noise-02",
+    "channelName": "#nlf-gate-team",
+    "authorId": "anon.2@example",
+    "segment": "default",
+    "text": "thanks!"
+  },
+  {
+    "provider": "discord",
+    "externalId": "nlf-noise-03",
+    "channelName": "team-hoodies",
+    "authorId": "anon.3@example",
+    "segment": "default",
+    "text": "same here lol"
+  },
+  {
+    "provider": "intercom",
+    "externalId": "nlf-noise-04",
+    "channelName": "support-inbox",
+    "authorId": "anon.4@example",
+    "segment": "default",
+    "text": "bump — any update?"
+  }
+]
