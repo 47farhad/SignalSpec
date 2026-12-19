@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from 'next';
-import { Inter, JetBrains_Mono, Newsreader } from 'next/font/google';
+import { Bricolage_Grotesque, Inter, JetBrains_Mono, Newsreader } from 'next/font/google';
 import { GlobalModalsHost } from '@/components/modals';
 import './globals.css';
 
@@ -10,6 +10,12 @@ const display = Newsreader({
   display: 'swap',
   style: ['normal', 'italic'],
   axes: ['opsz'],
+});
+const heading = Bricolage_Grotesque({
+  subsets: ['latin'],
+  variable: '--font-heading',
+  axes: ['opsz'],
+  display: 'swap',
 });
 const mono = JetBrains_Mono({ subsets: ['latin'], variable: '--font-mono', display: 'swap' });
 
@@ -33,7 +39,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${sans.variable} ${display.variable} ${mono.variable}`}>
+    <html lang="en" className={`${sans.variable} ${display.variable} ${heading.variable} ${mono.variable}`}>
       <body>
         {children}
         <GlobalModalsHost />

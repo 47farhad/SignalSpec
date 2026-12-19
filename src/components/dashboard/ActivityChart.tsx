@@ -7,10 +7,11 @@ import { buttonClasses, cn } from '@/components/ui';
 
 export interface ActivityChartProps {
   days: ProjectActivityDay[];
+  height?: number;
   emptyActionHref?: string;
 }
 
-const CHART_HEIGHT = 140;
+const DEFAULT_CHART_HEIGHT = 140;
 const SLOT_WIDTH = 100;
 const BAR_GAP_RATIO = 0.3;
 const BAR_WIDTH = SLOT_WIDTH * (1 - BAR_GAP_RATIO);
@@ -30,7 +31,7 @@ function dayAriaLabel(day: ProjectActivityDay): string {
 }
 
 /** Hand-rolled 14-day SVG bar chart with keyboard navigation and accessible table fallback. */
-export function ActivityChart({ days, emptyActionHref }: ActivityChartProps) {
+export function ActivityChart({ days, height = DEFAULT_CHART_HEIGHT, emptyActionHref }: ActivityChartProps) {
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const barRefs = useRef<Array<SVGRectElement | null>>([]);
 
@@ -92,7 +93,7 @@ export function ActivityChart({ days, emptyActionHref }: ActivityChartProps) {
           </div>
         )}
 
-        <div className="relative" style={{ height: `${CHART_HEIGHT}px` }}>
+        <div className="relative" style={{ height: `${height}px` }}>
           {/* Max gridline label */}
           <span
             aria-hidden="true"
@@ -103,7 +104,7 @@ export function ActivityChart({ days, emptyActionHref }: ActivityChartProps) {
 
           {/* SVG bars + single faint max gridline */}
           <svg
-            viewBox={`0 0 ${vbWidth} ${CHART_HEIGHT}`}
+            viewBox={`0 0 ${vbWidth} ${height}`}
             preserveAspectRatio="none"
             className="h-full w-full overflow-visible"
           >
@@ -121,9 +122,9 @@ export function ActivityChart({ days, emptyActionHref }: ActivityChartProps) {
               const isZero = day.signals === 0;
               const barHeight = isZero
                 ? ZERO_STUB_PX
-                : Math.max(4, (day.signals / maxSignals) * CHART_HEIGHT);
+                : Math.max(4, (day.signals / maxSignals) * height);
               const x = index * SLOT_WIDTH + BAR_OFFSET;
-              const y = CHART_HEIGHT - barHeight;
+              const y = height - barHeight;
 
               return (
                 <rect
@@ -165,9 +166,9 @@ export function ActivityChart({ days, emptyActionHref }: ActivityChartProps) {
             const barHeight =
               day.signals === 0
                 ? ZERO_STUB_PX
-                : Math.max(4, (day.signals / maxSignals) * CHART_HEIGHT);
+                : Math.max(4, (day.signals / maxSignals) * height);
             const leftPct = ((index + 0.5) / count) * 100;
-            const bottomPx = Math.min(CHART_HEIGHT + 2, barHeight + 6);
+            const bottomPx = Math.min(height + 2, barHeight + 6);
             return (
               <span
                 key={`dot-${day.date}`}

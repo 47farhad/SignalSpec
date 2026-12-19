@@ -41,8 +41,11 @@ import {
 import { getEffectiveSignal, rankClusters } from "@/lib/engine/scorer";
 import {
   buildActivitySeries,
+  buildRecentEvents,
+  buildSignalMix,
   computeRankMap,
   computeSinceLastVisit,
+  dominantSignalType,
   emptyConstraints,
   recordMergeConstraint,
   recordSplitConstraint,
@@ -3301,6 +3304,7 @@ export async function getProjectOverview(
     effectiveSignals.filter((s) => s.verified && !s.excluded).map((s) => s.id),
   );
   const dedupResult = deduplicateSignals(effectiveSignals);
+  const signalsById = new Map(effectiveSignals.map((s) => [s.id, s]));
   const clusters = hydrated.latestRun?.clusters ?? [];
   const ranked = rankClusters(clusters, dedupResult.signals, "balanced");
 
@@ -3321,6 +3325,7 @@ export async function getProjectOverview(
       priorityScore: scored.priorityScore,
       rank: scored.rank,
       signalCount: issueSignalCount,
+      dominantType: dominantSignalType(cluster.signalIds, signalsById),
       ...(change ? { change } : {}),
     };
   };
@@ -3371,11 +3376,13 @@ export async function getProjectOverview(
     };
   }
 
-  const changelog =
-    hydrated.workspace.ownerType === "demo"
-      ? []
-      : await listIngestChangeLog(projectId);
+  const isDemo = hydrated.workspace.ownerType === "demo";
+  const changelog = isDemo ? [] : await listIngestChangeLog(projectId);
   const activity = buildActivitySeries(changelog, new Date());
+  const signalMix = isDemo
+    ? { churn_risk: 0, blocker: 0, workflow_friction: 0, feature_request: 0, enterprise: 0 }
+    : buildSignalMix(dedupResult.signals);
+  const recentEvents = buildRecentEvents(changelog);
 
   return {
     projectId,
@@ -3388,5 +3395,7 @@ export async function getProjectOverview(
     topIssues,
     sinceLastVisit,
     activity,
+    signalMix,
+    recentEvents,
   };
 }

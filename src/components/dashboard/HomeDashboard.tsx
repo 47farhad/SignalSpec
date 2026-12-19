@@ -3,19 +3,20 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, Check, ChevronDown, LoaderCircle, Plus } from 'lucide-react';
-import type { ProjectActivityDay, ProjectListItem, ProjectOverview, ProjectOverviewIssue } from '@/types/signalspec';
+import { Check, Plus } from 'lucide-react';
+import type { ProjectActivityDay, ProjectOverview } from '@/types/signalspec';
 import { PROJECT_LIMITS } from '@/lib/constants';
 import { openUpgrade } from '@/components/billing/openUpgrade';
-import { sidebarGlyph, timeAgo, type SidebarGlyph } from '@/components/projects/BackgroundStatus';
-import { RepoChip, RepoStatusDot } from '@/components/projects/RepoChip';
 import { ApiError, projectsApi } from '@/components/projects/projectsApi';
-import { Badge, Button, Card, Input, MonoText, PriorityScore, buttonClasses, cn } from '@/components/ui';
-import { repoStatus, useRequiredProjects } from '@/hooks/useProjects';
+import { Button, Card, Input, cn } from '@/components/ui';
+import { useRequiredProjects } from '@/hooks/useProjects';
 import { ActivityChart } from './ActivityChart';
+import { FixNextCard, buildFixNextRows } from './FixNextCard';
+import { ProjectCard } from './ProjectCard';
+import { RecentCard, buildRecentEventRows } from './RecentCard';
+import { SignalMixCard } from './SignalMixCard';
 import { Sparkline } from './Sparkline';
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+import { plural, signalMixTotal, sumSignalMix } from './signalTypes';
 
 function greetingPrefix(hour = new Date().getHours()): string {
   if (hour < 12) return 'Good morning';
@@ -23,91 +24,65 @@ function greetingPrefix(hour = new Date().getHours()): string {
   return 'Good evening';
 }
 
-function totalChanges(slv: NonNullable<ProjectOverview['sinceLastVisit']>): number {
-  return slv.newIssueCount + slv.movedCount + slv.grownCount;
+function weekDelta(series: readonly ProjectActivityDay[], key: 'signals' | 'newIssues'): number {
+  const last7 = series.slice(-7).reduce((sum, d) => sum + d[key], 0);
+  const prev7 = series.slice(-14, -7).reduce((sum, d) => sum + d[key], 0);
+  return last7 - prev7;
 }
 
-function catchUpSentence(slv: NonNullable<ProjectOverview['sinceLastVisit']>): string {
-  const parts: string[] = [];
-  if (slv.newIssueCount > 0) parts.push(plural(slv.newIssueCount, 'new issue'));
-  if (slv.newSignals > 0) parts.push(plural(slv.newSignals, 'new signal'));
-  if (parts.length === 0 && slv.grownCount > 0) {
-    parts.push(`${plural(slv.grownCount, 'issue')} grew`);
-  }
-  if (parts.length === 0 && slv.movedCount > 0) {
-    parts.push(`${plural(slv.movedCount, 'issue')} moved`);
-  }
-  return parts.join(' · ') || 'Recent changes';
-}
-
-function statusLine(overview: ProjectOverview | undefined, project: ProjectListItem): string {
-  const bg = overview?.background ?? project.background;
-  const pending = overview?.pendingCount ?? bg?.pendingCount ?? 0;
-  if (bg?.state === 'paused') return 'Paused';
-  if (bg?.state === 'processing' || bg?.state === 'rebuilding') return 'Processing…';
-  if (pending > 0) return `${pending} waiting`;
-  if (bg?.lastProcessedAt) return `Processed ${timeAgo(bg.lastProcessedAt)}`;
-  return 'Nothing processed yet';
-}
-
-function StatusDot({ glyph }: { glyph: SidebarGlyph }) {
-  if (glyph.kind === 'spinner') {
+function DeltaLine({ delta }: { delta: number }) {
+  if (delta > 0) {
     return (
-      <span title={glyph.label} className="inline-flex shrink-0 items-center">
-        <LoaderCircle className="size-3 animate-spin text-info" aria-hidden="true" />
-        <span className="sr-only">{glyph.label}</span>
+      <span className="text-meta tabular-nums text-success">
+        ↑ <span className="font-mono">{delta}</span> vs last week
       </span>
     );
   }
-  const color =
-    glyph.kind === 'danger'
-      ? 'bg-danger-solid'
-      : glyph.kind === 'waiting'
-        ? 'bg-warning-solid'
-        : 'bg-info-solid';
-  return (
-    <span title={glyph.label} className="inline-flex shrink-0 items-center">
-      <span aria-hidden="true" className={cn('size-2 rounded-full', color)} />
-      <span className="sr-only">{glyph.label}</span>
-    </span>
-  );
-}
-
-function ChangeMarker({ change }: { change: ProjectOverviewIssue['change'] }) {
-  if (!change) return null;
-  if (change.kind === 'new') {
+  if (delta < 0) {
     return (
-      <Badge tone="info" className="shrink-0">
-        new
-      </Badge>
+      <span className="text-meta tabular-nums text-fg-subtle">
+        ↓ <span className="font-mono">{Math.abs(delta)}</span>
+      </span>
     );
   }
-  if (change.kind === 'moved') {
-    return (
-      <MonoText tone="subtle" className="shrink-0 text-meta tabular-nums">
-        ↑ {change.fromRank}→{change.toRank}
-      </MonoText>
-    );
-  }
-  return (
-    <MonoText tone="subtle" className="shrink-0 text-meta tabular-nums">
-      +{change.addedSignals}
-    </MonoText>
-  );
+  return <span className="text-meta tabular-nums text-fg-subtle">same as last week</span>;
 }
 
 export function HomeDashboardSkeleton() {
   return (
-    <main role="status" aria-label="Loading projects…" className="flex-1 overflow-y-auto px-5 pb-24 pt-12 lg:px-10">
+    <main
+      role="status"
+      aria-label="Loading projects…"
+      className="flex-1 overflow-y-auto px-5 pb-24 pt-14 lg:px-10"
+    >
       <span className="sr-only">Loading projects…</span>
-      <div className="mx-auto flex w-full max-w-[880px] flex-col gap-10">
-        <div className="flex flex-col gap-2">
-          <div className="h-7 w-56 animate-progress-pulse rounded-paper bg-surface-hover" />
-          <div className="h-4 w-40 animate-progress-pulse rounded-paper bg-surface-hover" />
+      <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-9">
+        {/* Hero skeleton */}
+        <div className="flex flex-col gap-3">
+          <div className="h-11 w-72 animate-progress-pulse rounded-paper bg-surface-hover" />
+          <div className="h-5 w-full max-w-[520px] animate-progress-pulse rounded-paper bg-surface-hover" />
         </div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="h-56 animate-progress-pulse rounded-paper bg-surface-hover" />
-          <div className="h-56 animate-progress-pulse rounded-paper bg-surface-hover" />
+        {/* Pulse skeleton */}
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="h-[108px] animate-progress-pulse rounded-paper bg-surface-hover" />
+          ))}
+        </div>
+        {/* 8/4 row 1 */}
+        <div className="grid gap-5 lg:grid-cols-12">
+          <div className="h-72 animate-progress-pulse rounded-paper bg-surface-hover lg:col-span-8" />
+          <div className="h-72 animate-progress-pulse rounded-paper bg-surface-hover lg:col-span-4" />
+        </div>
+        {/* 8/4 row 2 */}
+        <div className="grid gap-5 lg:grid-cols-12">
+          <div className="h-64 animate-progress-pulse rounded-paper bg-surface-hover lg:col-span-8" />
+          <div className="h-64 animate-progress-pulse rounded-paper bg-surface-hover lg:col-span-4" />
+        </div>
+        {/* Project cards */}
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="h-56 animate-progress-pulse rounded-paper bg-surface-hover" />
+          ))}
         </div>
       </div>
     </main>
@@ -117,7 +92,7 @@ export function HomeDashboardSkeleton() {
 export function HomeDashboard() {
   const ctx = useRequiredProjects();
   const router = useRouter();
-  const { auth, projects, processing } = ctx;
+  const { auth, projects } = ctx;
 
   const [overviews, setOverviews] = useState<Record<string, ProjectOverview>>({});
   const [failedIds, setFailedIds] = useState<Set<string>>(new Set());
@@ -176,30 +151,20 @@ export function HomeDashboard() {
   const userName = auth.status === 'ready' ? auth.me.githubUser?.login : undefined;
   const greeting = userName ? `${greetingPrefix()}, ${userName}` : greetingPrefix();
 
-  const totalNewIssues = useMemo(
-    () =>
-      Object.values(overviews).reduce(
-        (sum, ov) => sum + (ov.sinceLastVisit?.newIssueCount ?? 0),
-        0,
-      ),
-    [overviews],
-  );
-
-  const catchUpItems = useMemo(() => {
-    const items: Array<{ project: ProjectListItem; overview: ProjectOverview; slv: NonNullable<ProjectOverview['sinceLastVisit']> }> = [];
-    for (const project of projects.items) {
-      const overview = overviews[project.id];
-      if (!overview?.sinceLastVisit) continue;
-      items.push({ project, overview, slv: overview.sinceLastVisit });
+  const changeTotals = useMemo(() => {
+    let newSignals = 0;
+    let newIssueCount = 0;
+    let grownCount = 0;
+    let movedCount = 0;
+    for (const ov of Object.values(overviews)) {
+      if (!ov.sinceLastVisit) continue;
+      newSignals += ov.sinceLastVisit.newSignals;
+      newIssueCount += ov.sinceLastVisit.newIssueCount;
+      grownCount += ov.sinceLastVisit.grownCount;
+      movedCount += ov.sinceLastVisit.movedCount;
     }
-    items.sort(
-      (a, b) =>
-        totalChanges(b.slv) - totalChanges(a.slv) ||
-        b.slv.newSignals - a.slv.newSignals ||
-        b.project.updatedAt.localeCompare(a.project.updatedAt),
-    );
-    return items;
-  }, [projects.items, overviews]);
+    return { newSignals, newIssueCount, grownCount, movedCount };
+  }, [overviews]);
 
   const orderedProjects = useMemo(() => {
     return [...projects.items].sort((a, b) => {
@@ -226,15 +191,36 @@ export function HomeDashboard() {
     return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
   }, [overviews]);
 
+  const aggregateMix = useMemo(
+    () => sumSignalMix(Object.values(overviews).map((ov) => ov.signalMix)),
+    [overviews],
+  );
+  const mixTotal = signalMixTotal(aggregateMix);
+  const enterprisePct = mixTotal > 0 ? Math.round((aggregateMix.enterprise / mixTotal) * 100) : 0;
+
   const pulseTotals = useMemo(() => {
     const all = Object.values(overviews);
     return {
       signals: aggregateActivity.reduce((sum, d) => sum + d.signals, 0),
       newIssues: aggregateActivity.reduce((sum, d) => sum + d.newIssues, 0),
+      signalsDelta: weekDelta(aggregateActivity, 'signals'),
+      newIssuesDelta: weekDelta(aggregateActivity, 'newIssues'),
+      weekSignals: aggregateActivity.slice(-7).reduce((sum, d) => sum + d.signals, 0),
       waiting: all.reduce((sum, ov) => sum + ov.pendingCount, 0),
       accounts: all.reduce((sum, ov) => sum + ov.accountCount, 0),
     };
   }, [overviews, aggregateActivity]);
+
+  const fixNextRows = useMemo(
+    () => buildFixNextRows(projects.items, overviews, 6),
+    [projects.items, overviews],
+  );
+  const topIssueRow = fixNextRows[0];
+
+  const recentEvents = useMemo(
+    () => buildRecentEventRows(projects.items, overviews, 6),
+    [projects.items, overviews],
+  );
 
   const activeActivityDays = useMemo(() => {
     if (activityFilter !== 'all') {
@@ -248,6 +234,10 @@ export function HomeDashboard() {
     if (projects.items.length === 0) return undefined;
     return [...projects.items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
   }, [projects.items]);
+
+  const mostRecentHref = mostRecentProject
+    ? `/projects/${encodeURIComponent(mostRecentProject.id)}`
+    : undefined;
 
   function startCreating() {
     setCreating(true);
@@ -284,24 +274,130 @@ export function HomeDashboard() {
     }
   }
 
+  const hasChanges =
+    changeTotals.newSignals > 0 ||
+    changeTotals.newIssueCount > 0 ||
+    changeTotals.grownCount > 0 ||
+    changeTotals.movedCount > 0;
+
   return (
-    <main className="flex-1 overflow-y-auto px-5 pb-24 pt-12 lg:px-10">
-      <div className="mx-auto flex w-full max-w-[880px] flex-col gap-10">
-        {/* Greeting */}
-        <header className="flex flex-col gap-1">
-          <h1 className="font-display text-display-sm font-medium text-fg">{greeting}</h1>
-          <p className="text-meta text-fg-muted">
-            <span className="font-mono tabular-nums">{projects.items.length}</span>{' '}
-            {projects.items.length === 1 ? 'project' : 'projects'}
-            {totalNewIssues > 0 && (
-              <>
-                {' · '}
-                <span className="font-mono tabular-nums">{totalNewIssues}</span>{' '}
-                {totalNewIssues === 1 ? 'new issue' : 'new issues'} since your last visit
-              </>
-            )}
-          </p>
+    <main className="flex-1 overflow-y-auto px-5 pb-24 lg:px-10">
+      <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-9">
+        {/* Hero */}
+        <header className="flex flex-col gap-4 pb-2 pt-14 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex min-w-0 flex-col gap-2.5">
+            <h1 className="font-heading text-[40px] font-semibold leading-[1.05] tracking-[-0.03em] text-fg sm:text-[44px]">
+              {greeting}
+            </h1>
+            <p className="max-w-[60ch] text-lead text-fg-muted">
+              {hasChanges ? (
+                <>
+                  {changeTotals.newSignals > 0 && changeTotals.newIssueCount > 0 ? (
+                    <>
+                      <span className="font-medium tabular-nums text-fg">
+                        {plural(changeTotals.newSignals, 'new signal')}
+                      </span>{' '}
+                      created{' '}
+                      <span className="font-medium tabular-nums text-fg">
+                        {plural(changeTotals.newIssueCount, 'new issue')}
+                      </span>{' '}
+                      since your last visit.
+                    </>
+                  ) : changeTotals.newSignals > 0 ? (
+                    <>
+                      <span className="font-medium tabular-nums text-fg">
+                        {plural(changeTotals.newSignals, 'new signal')}
+                      </span>{' '}
+                      processed since your last visit.
+                    </>
+                  ) : changeTotals.newIssueCount > 0 ? (
+                    <>
+                      <span className="font-medium tabular-nums text-fg">
+                        {plural(changeTotals.newIssueCount, 'new issue')}
+                      </span>{' '}
+                      created since your last visit.
+                    </>
+                  ) : changeTotals.grownCount > 0 ? (
+                    <>
+                      <span className="font-medium tabular-nums text-fg">
+                        {plural(changeTotals.grownCount, 'issue')}
+                      </span>{' '}
+                      grew since your last visit.
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-medium tabular-nums text-fg">
+                        {plural(changeTotals.movedCount, 'issue')}
+                      </span>{' '}
+                      moved up since your last visit.
+                    </>
+                  )}
+                </>
+              ) : pulseTotals.weekSignals > 0 ? (
+                <>
+                  <span className="font-medium tabular-nums text-fg">
+                    {plural(pulseTotals.weekSignals, 'signal')}
+                  </span>{' '}
+                  processed this week.
+                </>
+              ) : (
+                'Quiet week, nothing new to process.'
+              )}
+              {topIssueRow && (
+                <>
+                  {' '}
+                  Highest priority right now:{' '}
+                  <Link
+                    href={`/projects/${encodeURIComponent(topIssueRow.projectId)}/issues/${encodeURIComponent(topIssueRow.issue.id)}`}
+                    className="focus-ring rounded text-fg hover:underline"
+                  >
+                    {topIssueRow.issue.title}
+                  </Link>{' '}
+                  in <span className="text-fg">{topIssueRow.projectName}</span>.
+                </>
+              )}
+            </p>
+          </div>
+
+          <div className="shrink-0 sm:pt-2">
+            <Button size="sm" variant="secondary" onClick={startCreating}>
+              <Plus className="size-3.5" aria-hidden="true" />
+              New project
+            </Button>
+          </div>
         </header>
+
+        {creating && (
+          <form
+            onSubmit={(event) => void handleCreate(event)}
+            className="-mt-4 flex flex-col gap-2 rounded-paper bg-surface p-4 shadow-paper sm:flex-row sm:items-center"
+          >
+            <Input
+              autoFocus
+              aria-label="New project name"
+              placeholder="New project name"
+              value={newName}
+              maxLength={PROJECT_LIMITS.MAX_PROJECT_NAME_LENGTH}
+              disabled={createBusy}
+              onChange={(event) => setNewName(event.target.value)}
+              onKeyDown={(event) => event.key === 'Escape' && stopCreating()}
+              className="flex-1"
+            />
+            <div className="flex items-center gap-2">
+              <Button type="submit" size="sm" variant="primary" disabled={!newName.trim() || createBusy}>
+                Create project
+              </Button>
+              <Button type="button" size="sm" variant="ghost" onClick={stopCreating} disabled={createBusy}>
+                Cancel
+              </Button>
+            </div>
+            {createError && (
+              <p role="alert" className="text-meta text-danger sm:ml-2">
+                {createError}
+              </p>
+            )}
+          </form>
+        )}
 
         {/* Pulse */}
         <section aria-labelledby="pulse-heading">
@@ -309,382 +405,179 @@ export function HomeDashboard() {
             Pulse
           </h2>
           {overviewStatus === 'loading' ? (
-            <div className="h-[76px] animate-progress-pulse rounded-paper bg-surface-hover" aria-hidden="true" />
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4" aria-hidden="true">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="h-[108px] animate-progress-pulse rounded-paper bg-surface-hover" />
+              ))}
+            </div>
+          ) : overviewStatus === 'error' ? (
+            <Card className="flex items-center justify-between gap-2 px-5 py-4 text-meta text-fg-muted">
+              <span>Couldn’t load stats</span>
+              <Button size="sm" variant="ghost" onClick={() => void loadOverviews()}>
+                Retry
+              </Button>
+            </Card>
           ) : (
             <Card className="overflow-hidden p-0">
               <div className="grid grid-cols-2 gap-px bg-line sm:grid-cols-4 sm:gap-0 sm:divide-x sm:divide-line sm:bg-transparent">
-                <div className="flex flex-col gap-1 bg-surface px-4 py-3">
-                  <span className="font-mono text-[22px] leading-tight tabular-nums text-fg">
-                    {pulseTotals.signals}
-                  </span>
-                  <span className="text-meta text-fg-subtle">signals</span>
-                  <div className="mt-0.5 flex items-center gap-1.5">
-                    <Sparkline
-                      values={aggregateActivity.map((d) => d.signals)}
-                      width={64}
-                      height={18}
-                      label="Signals over the last 14 days"
-                    />
-                    <span className="text-2xs text-fg-faint">14d</span>
+                <div className="flex flex-col justify-between gap-2 bg-surface px-5 py-5 xl:flex-row xl:items-end xl:gap-3">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="font-heading text-[32px] font-semibold leading-tight tabular-nums tracking-[-0.02em] text-fg">
+                      {pulseTotals.signals}
+                    </span>
+                    <span className="text-meta text-fg-subtle">signals 14d</span>
+                    <DeltaLine delta={pulseTotals.signalsDelta} />
                   </div>
+                  <Sparkline
+                    values={aggregateActivity.map((d) => d.signals)}
+                    width={72}
+                    height={24}
+                    label="Signals over the last 14 days"
+                  />
                 </div>
-                <div className="flex flex-col gap-1 bg-surface px-4 py-3">
-                  <span className="font-mono text-[22px] leading-tight tabular-nums text-fg">
-                    {pulseTotals.newIssues}
-                  </span>
-                  <span className="text-meta text-fg-subtle">new issues</span>
-                  <div className="mt-0.5 flex items-center gap-1.5">
-                    <Sparkline
-                      values={aggregateActivity.map((d) => d.newIssues)}
-                      width={64}
-                      height={18}
-                      label="New issues over the last 14 days"
-                    />
-                    <span className="text-2xs text-fg-faint">14d</span>
+
+                <div className="flex flex-col justify-between gap-2 bg-surface px-5 py-5 xl:flex-row xl:items-end xl:gap-3">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="font-heading text-[32px] font-semibold leading-tight tabular-nums tracking-[-0.02em] text-fg">
+                      {pulseTotals.newIssues}
+                    </span>
+                    <span className="text-meta text-fg-subtle">new issues</span>
+                    <DeltaLine delta={pulseTotals.newIssuesDelta} />
                   </div>
+                  <Sparkline
+                    values={aggregateActivity.map((d) => d.newIssues)}
+                    width={72}
+                    height={24}
+                    label="New issues over the last 14 days"
+                  />
                 </div>
-                <div className="flex flex-col gap-1 bg-surface px-4 py-3">
+
+                <div className="flex flex-col gap-1 bg-surface px-5 py-5">
                   <span
                     className={cn(
-                      'font-mono text-[22px] leading-tight tabular-nums',
+                      'font-heading text-[32px] font-semibold leading-tight tabular-nums tracking-[-0.02em]',
                       pulseTotals.waiting > 0 ? 'text-warning' : 'text-fg',
                     )}
                   >
                     {pulseTotals.waiting}
                   </span>
                   <span className="text-meta text-fg-subtle">waiting to process</span>
+                  {pulseTotals.waiting === 0 ? (
+                    <span className="inline-flex items-center gap-1 text-meta text-success">
+                      all clear
+                      <Check className="size-3.5" aria-hidden="true" />
+                    </span>
+                  ) : (
+                    <span className="text-meta tabular-nums text-warning">
+                      {plural(pulseTotals.waiting, 'item')} in queue
+                    </span>
+                  )}
                 </div>
-                <div className="flex flex-col gap-1 bg-surface px-4 py-3">
-                  <span className="font-mono text-[22px] leading-tight tabular-nums text-fg">
+
+                <div className="flex flex-col gap-1 bg-surface px-5 py-5">
+                  <span className="font-heading text-[32px] font-semibold leading-tight tabular-nums tracking-[-0.02em] text-fg">
                     {pulseTotals.accounts}
                   </span>
                   <span className="text-meta text-fg-subtle">accounts heard from</span>
+                  {mixTotal > 0 && (
+                    <span className="text-meta tabular-nums text-fg-subtle">
+                      <span className="font-mono">{enterprisePct}%</span> enterprise
+                    </span>
+                  )}
                 </div>
               </div>
             </Card>
           )}
         </section>
 
-        {/* Activity chart */}
-        <section aria-labelledby="activity-heading" className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="activity-heading" className="text-meta font-medium text-fg">
-              Activity
-              <span className="font-medium text-fg-subtle"> · last 14 days</span>
-            </h2>
-            {projects.items.length >= 2 && (
-              <select
-                aria-label="Activity for"
-                value={activityFilter}
-                onChange={(event) => setActivityFilter(event.target.value)}
-                className="focus-ring h-8 rounded-md border border-line-strong bg-surface px-2.5 text-meta text-fg shadow-paper"
-              >
-                <option value="all">All projects</option>
-                {projects.items.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-          {overviewStatus === 'loading' ? (
-            <div className="h-[180px] animate-progress-pulse rounded-paper bg-surface-hover" aria-hidden="true" />
-          ) : (
-            <Card className="p-5">
-              <ActivityChart
-                days={activeActivityDays}
-                emptyActionHref={
-                  mostRecentProject
-                    ? `/projects/${encodeURIComponent(mostRecentProject.id)}`
-                    : undefined
-                }
-              />
+        {/* What to fix next + What customers say */}
+        <div className="grid gap-5 lg:grid-cols-12">
+          <FixNextCard
+            rows={fixNextRows}
+            status={overviewStatus}
+            emptyActionHref={mostRecentHref}
+            onRetry={() => void loadOverviews()}
+          />
+          <SignalMixCard
+            mix={aggregateMix}
+            status={overviewStatus}
+            onRetry={() => void loadOverviews()}
+          />
+        </div>
+
+        {/* Activity + Recent */}
+        <div className="grid gap-5 lg:grid-cols-12 lg:items-stretch">
+          <section aria-labelledby="activity-heading" className="min-w-0 lg:col-span-8">
+            <Card className="flex h-full flex-col p-5">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <h2
+                  id="activity-heading"
+                  className="font-heading text-[17px] font-semibold tracking-[-0.01em] text-fg"
+                >
+                  Activity{' '}
+                  <span className="text-meta font-normal text-fg-subtle">· last 14 days</span>
+                </h2>
+                {projects.items.length >= 2 && (
+                  <select
+                    aria-label="Activity for"
+                    value={activityFilter}
+                    onChange={(event) => setActivityFilter(event.target.value)}
+                    className="focus-ring h-8 rounded-md border border-line-strong bg-surface px-2.5 text-meta text-fg shadow-paper"
+                  >
+                    <option value="all">All projects</option>
+                    {projects.items.map((project) => (
+                      <option key={project.id} value={project.id}>
+                        {project.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              {overviewStatus === 'loading' ? (
+                <div
+                  className="h-[200px] animate-progress-pulse rounded-md bg-surface-hover"
+                  aria-hidden="true"
+                />
+              ) : (
+                <ActivityChart
+                  days={activeActivityDays}
+                  height={180}
+                  emptyActionHref={mostRecentHref}
+                />
+              )}
             </Card>
-          )}
-        </section>
+          </section>
 
-        {/* Catch up */}
-        <section aria-labelledby="catch-up-heading" className="flex flex-col gap-3">
-          <h2 id="catch-up-heading" className="text-meta font-medium text-fg-subtle">
-            Catch up
-          </h2>
-
-          {overviewStatus === 'loading' ? (
-            <div className="h-16 animate-progress-pulse rounded-paper bg-surface-hover" aria-hidden="true" />
-          ) : catchUpItems.length === 0 ? (
-            <p className="flex items-center gap-2 text-meta text-fg-muted">
-              <Check className="size-4 shrink-0 text-success" aria-hidden="true" />
-              You’re all caught up.
-            </p>
-          ) : (
-            <Card className="divide-y divide-line p-0">
-              {catchUpItems.map(({ project, slv }) => (
-                <div key={project.id} className="flex flex-col gap-2 px-5 py-4">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
-                      <span className="text-[13px] font-semibold text-fg">{project.name}</span>
-                      <span className="text-meta text-fg-muted">{catchUpSentence(slv)}</span>
-                    </div>
-                    <Link
-                      href={`/projects/${encodeURIComponent(project.id)}`}
-                      className="focus-ring inline-flex shrink-0 items-center gap-1 rounded text-meta font-medium text-info hover:underline"
-                    >
-                      Open
-                      <ArrowRight className="size-3" aria-hidden="true" />
-                    </Link>
-                  </div>
-
-                  {slv.changedIssues.length > 0 && (
-                    <ul className="flex flex-col gap-1">
-                      {slv.changedIssues.slice(0, 3).map((issue) => (
-                        <li key={issue.id}>
-                          <Link
-                            href={`/projects/${encodeURIComponent(project.id)}/issues/${encodeURIComponent(issue.id)}`}
-                            className="focus-ring -mx-2 flex items-center gap-3 rounded-md px-2 py-1 text-[13px] hover:bg-surface-hover"
-                          >
-                            <MonoText tone="subtle" className="w-12 shrink-0 text-meta tabular-nums">
-                              {issue.id}
-                            </MonoText>
-                            <span className="min-w-0 flex-1 truncate text-fg">{issue.title}</span>
-                            <ChangeMarker change={issue.change} />
-                            <PriorityScore value={issue.priorityScore} className="w-24 shrink-0 justify-end text-right text-meta" />
-                          </Link>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              ))}
-            </Card>
-          )}
-        </section>
+          <RecentCard events={recentEvents} status={overviewStatus} />
+        </div>
 
         {/* Your projects */}
-        <section aria-labelledby="your-projects-heading" className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-3">
-            <h2 id="your-projects-heading" className="text-meta font-medium text-fg-subtle">
-              Your projects
-            </h2>
-            <Button size="sm" variant="secondary" onClick={startCreating}>
-              <Plus className="size-3.5" aria-hidden="true" />
-              New project
-            </Button>
-          </div>
+        <section aria-labelledby="your-projects-heading" className="flex flex-col gap-4">
+          <h2
+            id="your-projects-heading"
+            className="font-heading text-[17px] font-semibold tracking-[-0.01em] text-fg"
+          >
+            Your projects{' '}
+            <span className="font-mono text-meta font-normal tabular-nums text-fg-subtle">
+              {projects.items.length}
+            </span>
+          </h2>
 
-          {creating && (
-            <form
-              onSubmit={(event) => void handleCreate(event)}
-              className="flex flex-col gap-2 rounded-paper bg-surface p-4 shadow-paper sm:flex-row sm:items-center"
-            >
-              <Input
-                autoFocus
-                aria-label="New project name"
-                placeholder="New project name"
-                value={newName}
-                maxLength={PROJECT_LIMITS.MAX_PROJECT_NAME_LENGTH}
-                disabled={createBusy}
-                onChange={(event) => setNewName(event.target.value)}
-                onKeyDown={(event) => event.key === 'Escape' && stopCreating()}
-                className="flex-1"
+          <div className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {orderedProjects.map((project) => (
+              <ProjectCard
+                key={project.id}
+                project={project}
+                overview={overviews[project.id]}
+                failed={failedIds.has(project.id)}
+                expanded={expandedId === project.id}
+                onToggleExpand={() =>
+                  setExpandedId((prev) => (prev === project.id ? null : project.id))
+                }
+                onRetry={() => void loadOverviews()}
+                ctx={ctx}
               />
-              <div className="flex items-center gap-2">
-                <Button type="submit" size="sm" variant="primary" disabled={!newName.trim() || createBusy}>
-                  Create project
-                </Button>
-                <Button type="button" size="sm" variant="ghost" onClick={stopCreating} disabled={createBusy}>
-                  Cancel
-                </Button>
-              </div>
-              {createError && (
-                <p role="alert" className="text-meta text-danger sm:ml-2">
-                  {createError}
-                </p>
-              )}
-            </form>
-          )}
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            {orderedProjects.map((project) => {
-              const overview = overviews[project.id];
-              const failed = failedIds.has(project.id);
-              const expanded = expandedId === project.id;
-              const detailsId = `project-details-${project.id}`;
-              const hasIndexedRepo = project.repos.some((r) => Boolean(r.repoSnapshotPath));
-              const glyph = sidebarGlyph(
-                { background: overview?.background ?? project.background, lastVisitAt: project.lastVisitAt },
-                processing.mode,
-                {
-                  processing: Boolean(ctx.processingProjects[project.id]),
-                  hasUnseen: overview ? Boolean(overview.sinceLastVisit) : undefined,
-                },
-              );
-              const topIssue = overview?.topIssues[0];
-              const nextStep = !hasIndexedRepo
-                ? 'Index a repo to start'
-                : overview && overview.pendingCount > 0
-                  ? `${plural(overview.pendingCount, 'item')} waiting`
-                  : 'Add feedback to find issues';
-
-              return (
-                <Card key={project.id} className="flex flex-col gap-4 p-5">
-                  {/* Header */}
-                  <div className="flex flex-col gap-0.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-[13px] font-semibold text-fg">{project.name}</span>
-                      {glyph && <StatusDot glyph={glyph} />}
-                    </div>
-                    <span className="text-meta text-fg-subtle">{plural(project.repos.length, 'repo')}</span>
-                  </div>
-
-                  {/* Stats */}
-                  {failed ? (
-                    <div className="flex items-center justify-between gap-2 rounded-md bg-surface-sunken px-3 py-4 text-meta text-fg-muted">
-                      <span>Couldn’t load stats</span>
-                      <Button size="sm" variant="ghost" onClick={() => void loadOverviews()}>
-                        Retry
-                      </Button>
-                    </div>
-                  ) : overview ? (
-                    <div className="flex flex-col gap-3">
-                      <dl className="grid grid-cols-3 gap-3">
-                        <div className="flex flex-col">
-                          <dt className="order-2 text-meta text-fg-subtle">issues</dt>
-                          <dd className="order-1 font-mono text-[20px] leading-tight tabular-nums text-fg">
-                            {overview.issueCount}
-                          </dd>
-                        </div>
-                        <div className="flex flex-col">
-                          <dt className="order-2 text-meta text-fg-subtle">signals</dt>
-                          <dd className="order-1 font-mono text-[20px] leading-tight tabular-nums text-fg">
-                            {overview.signalCount}
-                          </dd>
-                        </div>
-                        <div className="flex flex-col">
-                          <dt className="order-2 text-meta text-fg-subtle">accounts</dt>
-                          <dd className="order-1 font-mono text-[20px] leading-tight tabular-nums text-fg">
-                            {overview.accountCount}
-                          </dd>
-                        </div>
-                      </dl>
-                      {(() => {
-                        const activity = overview.activity ?? [];
-                        const weekSum = activity.slice(-7).reduce((sum, d) => sum + d.signals, 0);
-                        return (
-                          <div className="flex items-center gap-3">
-                            <div className="min-w-0 flex-1">
-                              <Sparkline
-                                values={activity.map((d) => d.signals)}
-                                height={24}
-                                label={`${project.name} signals over the last 14 days`}
-                              />
-                            </div>
-                            <span className="shrink-0 text-right text-meta text-fg-subtle">
-                              {weekSum > 0 ? (
-                                <>
-                                  <span className="font-mono tabular-nums">+{weekSum}</span> this week
-                                </>
-                              ) : (
-                                'quiet this week'
-                              )}
-                            </span>
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  ) : (
-                    <div className="h-[46px] animate-progress-pulse rounded-md bg-surface-hover" aria-hidden="true" />
-                  )}
-
-                  {/* Top issue / next step + status line */}
-                  <div className="flex flex-col gap-0.5 text-meta">
-                    {topIssue ? (
-                      <p className="truncate text-fg-muted">
-                        <span className="text-fg-subtle">Top:</span> {topIssue.title}
-                      </p>
-                    ) : (
-                      <p className="truncate text-fg-muted">{nextStep}</p>
-                    )}
-                    <p className="text-fg-subtle">{statusLine(overview, project)}</p>
-                  </div>
-
-                  {/* Actions */}
-                  <div className="mt-auto flex items-center gap-2 pt-1">
-                    <Link
-                      href={`/projects/${encodeURIComponent(project.id)}`}
-                      className={buttonClasses('primary', 'sm')}
-                    >
-                      Open
-                    </Link>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-expanded={expanded}
-                      aria-controls={detailsId}
-                      onClick={() => setExpandedId((prev) => (prev === project.id ? null : project.id))}
-                    >
-                      Details
-                      <ChevronDown
-                        className={cn('size-3.5 transition-transform', expanded && 'rotate-180')}
-                        aria-hidden="true"
-                      />
-                    </Button>
-                  </div>
-
-                  {/* In-place disclosure */}
-                  {expanded && (
-                    <div id={detailsId} className="flex flex-col gap-3 border-t border-line pt-3 text-meta">
-                      {project.repos.length > 0 && (
-                        <div className="flex flex-col gap-1.5">
-                          <span className="text-fg-subtle">Repositories</span>
-                          <ul className="flex flex-wrap gap-2">
-                            {project.repos.map((repo) => (
-                              <li key={repo.repoFullName} className="inline-flex items-center gap-1.5">
-                                <RepoStatusDot status={repoStatus(project.id, repo, ctx.indexRuns)} />
-                                <RepoChip repoFullName={repo.repoFullName} />
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      {overview && overview.topIssues.length > 0 && (
-                        <div className="flex flex-col gap-1">
-                          <span className="text-fg-subtle">Top issues</span>
-                          <ul className="flex flex-col gap-1">
-                            {overview.topIssues.map((issue) => (
-                              <li key={issue.id}>
-                                <Link
-                                  href={`/projects/${encodeURIComponent(project.id)}/issues/${encodeURIComponent(issue.id)}`}
-                                  className="focus-ring -mx-1.5 flex items-center gap-2 rounded px-1.5 py-0.5 hover:bg-surface-hover"
-                                >
-                                  <MonoText tone="subtle" className="w-11 shrink-0 tabular-nums">
-                                    {issue.id}
-                                  </MonoText>
-                                  <span className="min-w-0 flex-1 truncate text-fg">{issue.title}</span>
-                                  <PriorityScore value={issue.priorityScore} className="shrink-0 text-meta" />
-                                </Link>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-between gap-2 pt-0.5">
-                        <span className="font-mono tabular-nums text-fg-subtle">
-                          {overview
-                            ? `${overview.pendingCount} pending · ${overview.storedCount} stored`
-                            : 'Stats unavailable'}
-                        </span>
-                        <Button size="sm" variant="ghost" onClick={() => ctx.openSettings(project.id)}>
-                          Settings
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </Card>
-              );
-            })}
+            ))}
           </div>
         </section>
       </div>

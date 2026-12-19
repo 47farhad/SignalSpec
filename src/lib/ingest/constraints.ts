@@ -10,6 +10,9 @@ import type {
   IngestChangeLogDoc,
   OpportunityCluster,
   ProjectActivityDay,
+  ProjectActivityEvent,
+  ProjectSignalMix,
+  SignalType,
   SignalUnit,
   SinceLastVisitSummary,
 } from "@/types/signalspec";
@@ -496,4 +499,82 @@ export function buildActivitySeries(
   }
 
   return series;
+}
+
+const SIGNAL_TYPE_PRIORITY: readonly SignalType[] = [
+  "churn_risk",
+  "blocker",
+  "workflow_friction",
+  "feature_request",
+];
+
+/** Counts active (verified, non-excluded) signals by type and enterprise segment. */
+export function buildSignalMix(signals: readonly SignalUnit[]): ProjectSignalMix {
+  const mix: ProjectSignalMix = {
+    churn_risk: 0,
+    blocker: 0,
+    workflow_friction: 0,
+    feature_request: 0,
+    enterprise: 0,
+  };
+  for (const signal of signals) {
+    if (!signal.verified || signal.excluded) continue;
+    mix[signal.type] += 1;
+    if (signal.segment === "enterprise") {
+      mix.enterprise += 1;
+    }
+  }
+  return mix;
+}
+
+/**
+ * Returns the most common signal type among an issue's active (verified, non-excluded) signals.
+ * Ties break in order: churn_risk > blocker > workflow_friction > feature_request.
+ */
+export function dominantSignalType(
+  signalIds: readonly string[],
+  signalsById: ReadonlyMap<string, SignalUnit>,
+): SignalType | null {
+  const counts: Record<SignalType, number> = {
+    churn_risk: 0,
+    blocker: 0,
+    workflow_friction: 0,
+    feature_request: 0,
+  };
+  let total = 0;
+  for (const id of signalIds) {
+    const signal = signalsById.get(id);
+    if (!signal || !signal.verified || signal.excluded) continue;
+    counts[signal.type] += 1;
+    total += 1;
+  }
+  if (total === 0) return null;
+
+  let winner: SignalType = SIGNAL_TYPE_PRIORITY[0];
+  let bestCount = -1;
+  for (const type of SIGNAL_TYPE_PRIORITY) {
+    if (counts[type] > bestCount) {
+      bestCount = counts[type];
+      winner = type;
+    }
+  }
+  return winner;
+}
+
+/** Returns up to `limit` most recent changelog entries, newest first. Rebuild entries keep `newSignals: 0`. */
+export function buildRecentEvents(
+  changelog: readonly IngestChangeLogDoc[],
+  limit = 6,
+): ProjectActivityEvent[] {
+  const cap = Math.max(0, Math.floor(limit));
+  if (cap === 0 || changelog.length === 0) return [];
+  return [...changelog]
+    .sort((a, b) => b.at.localeCompare(a.at, "en"))
+    .slice(0, cap)
+    .map((entry) => ({
+      at: entry.at,
+      kind: entry.kind,
+      newSignals: entry.kind === "rebuild" ? 0 : entry.newSignals,
+      newIssues: entry.newIssueIds.length,
+    }));
 }

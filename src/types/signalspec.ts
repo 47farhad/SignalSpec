@@ -1473,6 +1473,8 @@ export interface ProjectOverviewIssue {
   priorityScore: number;
   rank: number;
   signalCount: number;
+  /** Most common signal type among the issue's active signals (ties: churn_risk > blocker > workflow_friction > feature_request). */
+  dominantType: SignalType | null;
   change?:
     | { kind: "new" }
     | { kind: "moved"; fromRank: number; toRank: number }
@@ -1484,6 +1486,24 @@ export interface ProjectActivityDay {
   date: string;       // UTC 'YYYY-MM-DD'
   signals: number;    // new signals processed that day
   newIssues: number;  // issues first created that day
+}
+
+/** Signal-type and enterprise counts over active (verified, non-excluded, deduped) signals. */
+export interface ProjectSignalMix {
+  churn_risk: number;
+  blocker: number;
+  workflow_friction: number;
+  feature_request: number;
+  /** Active signals from enterprise-segment accounts. */
+  enterprise: number;
+}
+
+/** Compact recent activity event derived from the ingest changelog. */
+export interface ProjectActivityEvent {
+  at: string;            // ISO
+  kind: "batch" | "rebuild";
+  newSignals: number;
+  newIssues: number;
 }
 
 /** Condensed per-project stats for `GET /api/projects/overview`. */
@@ -1506,6 +1526,10 @@ export interface ProjectOverview {
   } | null;               // null when no visit yet or no changes
   /** Last 14 UTC days, oldest first, always exactly 14 entries (zeros when quiet). */
   activity: ProjectActivityDay[];
+  /** Counts over active (verified, non-excluded, deduped) signals. */
+  signalMix: ProjectSignalMix;
+  /** Up to 6 most recent change-log entries, newest first. */
+  recentEvents: ProjectActivityEvent[];
 }
 
 export interface ProjectsOverviewResponse {

@@ -152,6 +152,16 @@ describe('GET /api/projects/overview', () => {
     expect(ov.topIssues).toHaveLength(2);
     expect(ov.topIssues[0].rank).toBe(1);
     expect(ov.topIssues[0].priorityScore).toBeGreaterThan(0);
+    expect(ov.topIssues[0].dominantType).toBe('churn_risk');
+    expect(ov.topIssues[1].dominantType).toBe('blocker');
+    expect(ov.signalMix).toEqual({
+      churn_risk: 1,
+      blocker: 1,
+      workflow_friction: 0,
+      feature_request: 0,
+      enterprise: 1,
+    });
+    expect(ov.recentEvents).toEqual([]);
     expect(ov.sinceLastVisit).toBeNull();
     expect(ov.activity).toHaveLength(14);
     expect(ov.activity.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d.date))).toBe(true);
