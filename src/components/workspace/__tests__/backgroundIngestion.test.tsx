@@ -50,7 +50,7 @@ function liveProject(overrides: Partial<HydratedWorkspacePayload> = {}): Hydrate
 }
 
 beforeEach(() => {
-  route.issueId = 'CL-03';
+  route.issueId = undefined;
   window.sessionStorage.clear();
   calls.length = 0;
   h = {
@@ -97,8 +97,24 @@ afterEach(() => {
   window.sessionStorage.clear();
 });
 
+const defaultProjects = {
+  auth: { status: 'ready', me: { authenticated: true, localBridgeEnabled: false, githubOAuthConfigured: true } },
+  projects: { status: 'ready', items: [] },
+  indexRuns: {},
+  hasCredentials: false,
+  repoGraphTarget: null,
+  closeRepoGraph: vi.fn(),
+  openSettings: vi.fn(),
+  setProjectProcessing: vi.fn(),
+  setProjectUnseen: vi.fn(),
+} as unknown as ProjectsContextValue;
+
 async function mountShell(projectId = PROJECT, initialData: HydratedWorkspacePayload = h.workspace) {
-  const view = render(<WorkspaceShell projectId={projectId} initialData={initialData} />);
+  const view = render(
+    <ProjectsContext.Provider value={defaultProjects}>
+      <WorkspaceShell projectId={projectId} initialData={initialData} />
+    </ProjectsContext.Provider>,
+  );
   await waitFor(() => expect(screen.queryByText(/Checking Local Agent Bridge/)).not.toBeInTheDocument());
   return view;
 }

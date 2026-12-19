@@ -47,6 +47,8 @@ export interface AhaSummaryProps {
   onConnectRepo: () => void;
   /** The demo project hides the meter and the Pro upsell. */
   demo?: boolean;
+  /** `start-here` renders a single calm card for the #1 issue with no upsell or credit meter. */
+  variant?: 'list' | 'start-here';
   className?: string;
 }
 
@@ -65,12 +67,59 @@ export function AhaSummary({
   onSelectCitation,
   onConnectRepo,
   demo = false,
+  variant = 'list',
   className,
 }: AhaSummaryProps) {
   const router = useRouter();
   const clustersById = new Map(clusters.map((c) => [c.id, c]));
   const stats = { issues: rankedClusters.length, quotes: quoteCount };
   const watching = isPro && hasRepo;
+
+  if (variant === 'start-here') {
+    const topScore = rankedClusters[0];
+    const topCluster = topScore ? clustersById.get(topScore.clusterId) : undefined;
+    if (!topScore || !topCluster) return null;
+    const signals = topCluster.signalIds.map((id) => signalsById[id]).filter(usable);
+    const quote = signals[0];
+    const type = dominantType(signals);
+    const openIssue = () => router.push(`/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(topCluster.id)}`);
+    return (
+      <section aria-label="Start here" data-aha-issue={topCluster.id} className={className}>
+        <Card className="flex flex-col gap-4 p-6 sm:p-7">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-meta font-medium text-fg-subtle">Start here</p>
+              <h2 className="mt-1 font-display text-display-sm font-medium text-fg">{topCluster.title}</h2>
+            </div>
+          </div>
+          {quote && (
+            <figure>
+              <blockquote className="quote">“{quote.verbatimQuote}”</blockquote>
+              <figcaption className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-meta text-fg-subtle">
+                <span>— {quote.authorId ?? quote.sourceLabel}</span>
+                <span aria-hidden="true">·</span>
+                <CitationChip signalId={quote.id} signal={quote} onSelect={onSelectCitation} />
+              </figcaption>
+            </figure>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <p className="text-meta text-fg-muted">
+              <span className="tabular-nums">{plural(topScore.effectiveAccountCount, 'account')}</span>
+              {type && ` · ${TYPE_BADGES[type].label}`}
+              {' · '}
+              <MonoText tone="muted" className="text-meta" title="Priority score">
+                P {topScore.priorityScore.toFixed(2)}
+              </MonoText>
+            </p>
+            <Button variant="primary" onClick={openIssue}>
+              Open issue
+              <ArrowRight className="size-3.5" aria-hidden="true" />
+            </Button>
+          </div>
+        </Card>
+      </section>
+    );
+  }
 
   const ship = (clusterId: string) =>
     hasRepo

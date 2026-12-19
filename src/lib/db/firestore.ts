@@ -32,11 +32,13 @@ import {
   STRATEGY_LENS_ORDER,
 } from "@/lib/constants";
 import {
+  deduplicateSignals,
   formatStructuredRows,
   scrubFeedbackInput,
   sha256HexSync,
   splitFeedbackItems,
 } from "@/lib/engine/deduper";
+import { getEffectiveSignal, rankClusters } from "@/lib/engine/scorer";
 import {
   computeRankMap,
   computeSinceLastVisit,
@@ -63,6 +65,8 @@ import type {
   OwnerType,
   ProjectDoc,
   ProjectListItem,
+  ProjectOverview,
+  ProjectOverviewIssue,
   ProjectRepoRef,
   ProjectVisitDoc,
   RecordVisitResponse,
@@ -3279,4 +3283,102 @@ export async function listWorkspacesWithPendingFeedbackFromDb(
     ownerGithubUserId: ws.ownerId,
     hasIndexedRepo: workspaceHasIndexedRepo(ws),
   }));
+}
+
+/**
+ * Condensed read-only project overview for `GET /api/projects/overview`.
+ * Reuses `getHydratedWorkspace` and the pure deterministic engine without
+ * recording a visit or returning feedback text, repo graphs, or source.
+ */
+export async function getProjectOverview(
+  projectId: string,
+  githubUserId: string,
+): Promise<ProjectOverview> {
+  const hydrated = await getHydratedWorkspace(projectId, { githubUserId });
+  const effectiveSignals = (hydrated.latestRun?.signalUnits ?? []).map(getEffectiveSignal);
+  const activeSignalIds = new Set(
+    effectiveSignals.filter((s) => s.verified && !s.excluded).map((s) => s.id),
+  );
+  const dedupResult = deduplicateSignals(effectiveSignals);
+  const clusters = hydrated.latestRun?.clusters ?? [];
+  const ranked = rankClusters(clusters, dedupResult.signals, "balanced");
+
+  const clustersById = new Map(clusters.map((c) => [c.id, c]));
+  const rankedById = new Map(ranked.map((r) => [r.clusterId, r]));
+
+  const toOverviewIssue = (
+    clusterId: string,
+    change?: ProjectOverviewIssue["change"],
+  ): ProjectOverviewIssue | null => {
+    const cluster = clustersById.get(clusterId);
+    const scored = rankedById.get(clusterId);
+    if (!cluster || !scored) return null;
+    const issueSignalCount = cluster.signalIds.filter((id) => activeSignalIds.has(id)).length;
+    return {
+      id: cluster.id,
+      title: cluster.title,
+      priorityScore: scored.priorityScore,
+      rank: scored.rank,
+      signalCount: issueSignalCount,
+      ...(change ? { change } : {}),
+    };
+  };
+
+  const topIssues = ranked
+    .slice(0, 3)
+    .map((entry) => toOverviewIssue(entry.clusterId))
+    .filter((issue): issue is ProjectOverviewIssue => issue !== null);
+
+  let sinceLastVisit: ProjectOverview["sinceLastVisit"] = null;
+  const slv = hydrated.sinceLastVisit;
+  if (
+    slv &&
+    (slv.newSignals > 0 ||
+      slv.newIssueIds.length > 0 ||
+      slv.movedIssues.length > 0 ||
+      slv.grownIssues.length > 0)
+  ) {
+    const changedIssues: ProjectOverviewIssue[] = [];
+    const seenIds = new Set<string>();
+    const pushChanged = (id: string, change: NonNullable<ProjectOverviewIssue["change"]>) => {
+      if (changedIssues.length >= 3 || seenIds.has(id)) return;
+      const issue = toOverviewIssue(id, change);
+      if (!issue) return;
+      seenIds.add(id);
+      changedIssues.push(issue);
+    };
+
+    for (const id of slv.newIssueIds) {
+      pushChanged(id, { kind: "new" });
+    }
+    for (const moved of slv.movedIssues) {
+      if (moved.toRank < moved.fromRank) {
+        pushChanged(moved.id, { kind: "moved", fromRank: moved.fromRank, toRank: moved.toRank });
+      }
+    }
+    for (const grown of slv.grownIssues) {
+      pushChanged(grown.id, { kind: "grew", addedSignals: grown.addedSignals });
+    }
+
+    sinceLastVisit = {
+      since: slv.since,
+      newSignals: slv.newSignals,
+      newIssueCount: slv.newIssueIds.length,
+      movedCount: slv.movedIssues.length,
+      grownCount: slv.grownIssues.length,
+      changedIssues,
+    };
+  }
+
+  return {
+    projectId,
+    issueCount: clusters.length,
+    signalCount: activeSignalIds.size,
+    accountCount: dedupResult.uniqueAccountCount,
+    pendingCount: hydrated.pendingCount,
+    storedCount: hydrated.storedCount,
+    background: hydrated.background,
+    topIssues,
+    sinceLastVisit,
+  };
 }

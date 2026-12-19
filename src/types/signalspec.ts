@@ -1460,3 +1460,47 @@ export interface UpgradeRequestDetail {
   resume: string;
   stats?: { issues: number; quotes: number };
 }
+
+// ---------------------------------------------------------------------------
+// Home dashboard overview (docs/DASHBOARD_AND_FOCUS_UI.md §3.3)
+// ---------------------------------------------------------------------------
+
+/** One changed or top issue on the home dashboard. */
+export interface ProjectOverviewIssue {
+  id: string;
+  title: string;
+  /** Balanced-lens priority score and 1-based rank (engine `rankClusters`). */
+  priorityScore: number;
+  rank: number;
+  signalCount: number;
+  change?:
+    | { kind: "new" }
+    | { kind: "moved"; fromRank: number; toRank: number }
+    | { kind: "grew"; addedSignals: number };
+}
+
+/** Condensed per-project stats for `GET /api/projects/overview`. */
+export interface ProjectOverview {
+  projectId: string;
+  issueCount: number;
+  signalCount: number;        // verified, non-excluded signals
+  accountCount: number;       // engine deduper unique accounts
+  pendingCount: number;
+  storedCount: number;
+  background: WorkspaceBackgroundStatus;
+  topIssues: ProjectOverviewIssue[];     // top 3 by balanced rank
+  sinceLastVisit: {
+    since: string;
+    newSignals: number;
+    newIssueCount: number;
+    movedCount: number;
+    grownCount: number;
+    changedIssues: ProjectOverviewIssue[]; // up to 3, new first, then moved up, then grew
+  } | null;               // null when no visit yet or no changes
+}
+
+export interface ProjectsOverviewResponse {
+  overviews: ProjectOverview[];
+  /** Project ids whose overview failed to load (dashboard shows a per-card retry). */
+  failed: string[];
+}

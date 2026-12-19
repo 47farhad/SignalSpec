@@ -1,27 +1,16 @@
 'use client';
 
-import { useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { HomeDashboard, HomeDashboardSkeleton } from '@/components/dashboard/HomeDashboard';
 import { Button } from '@/components/ui';
 import { useRequiredProjects } from '@/hooks/useProjects';
 import { ProjectNotice, ProjectOnboarding, SignInNotice } from './ProjectOnboarding';
 
-/** `/projects`: jump to the most recently updated project, or onboard / gate. */
+/** `/projects`: home dashboard, onboarding, or sign-in gate. */
 export function ProjectsIndex() {
   const { auth, projects, reloadProjects } = useRequiredProjects();
-  const router = useRouter();
-  const latestId = projects.status === 'ready' ? projects.items[0]?.id : undefined;
 
-  useEffect(() => {
-    if (latestId) router.replace(`/projects/${encodeURIComponent(latestId)}`);
-  }, [latestId, router]);
-
-  if (auth.status === 'loading' || projects.status === 'loading' || latestId) {
-    return (
-      <main role="status" className="flex flex-1 items-center justify-center text-meta text-fg-subtle">
-        Loading projects…
-      </main>
-    );
+  if (auth.status === 'loading' || projects.status === 'loading') {
+    return <HomeDashboardSkeleton />;
   }
   if (auth.status !== 'ready' || !auth.me.authenticated) {
     return <SignInNotice title="Sign in to open your projects" returnTo="/projects" oauthConfigured={auth.status === 'ready' && auth.me.githubOAuthConfigured} />;
@@ -40,5 +29,8 @@ export function ProjectsIndex() {
       </ProjectNotice>
     );
   }
-  return <ProjectOnboarding />;
+  if (projects.items.length === 0) {
+    return <ProjectOnboarding />;
+  }
+  return <HomeDashboard />;
 }

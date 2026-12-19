@@ -3,7 +3,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { ArrowLeft, Check, GitBranch, Inbox, LoaderCircle, RefreshCw, ScrollText, Upload, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  GitBranch,
+  Inbox,
+  LoaderCircle,
+  MoreHorizontal,
+  RefreshCw,
+  ScrollText,
+  Settings,
+  Upload,
+  X,
+} from 'lucide-react';
 import type {
   HydratedWorkspacePayload,
   RecordVisitResponse,
@@ -47,78 +61,111 @@ export interface WorkspaceShellProps {
   initialData?: HydratedWorkspacePayload;
 }
 
-type Chapter = { id: string; label: string; done: boolean; locked: boolean };
+type IssueStep = 'issue' | 'approach' | 'decisions' | 'ship';
+type Chapter = { id: IssueStep; label: string; done: boolean; locked: boolean };
+
+function parseIssueStep(value: string | null): IssueStep {
+  if (value === 'approach' || value === 'decisions' || value === 'ship') return value;
+  return 'issue';
+}
 
 function isTypingTarget(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 }
 
-/** Sticky 4-step chapter navigator. Buttons only: no %, gate counts, radios or headings (test contracts). */
-function ChapterNav({ chapters, backHref }: { chapters: Chapter[]; backHref: string }) {
-  const [current, setCurrent] = useState(chapters[0]?.id);
-  const ids = chapters.filter((c) => !c.locked).map((c) => c.id).join('|');
-
-  useEffect(() => {
-    const main = document.getElementById('workspace-main');
-    const onScroll = () => {
-      let next = ids.split('|')[0];
-      for (const id of ids.split('|')) {
-        const top = document.getElementById(`chapter-${id}`)?.getBoundingClientRect().top;
-        if (top !== undefined && top <= 120) next = id;
-      }
-      setCurrent(next);
-    };
-    onScroll();
-    main?.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      main?.removeEventListener('scroll', onScroll);
-      window.removeEventListener('scroll', onScroll);
-    };
-  }, [ids]);
-
+/** Slim top bar on an issue: back link, Issue X of N, prev/next buttons, and 4 step tab buttons. */
+function ChapterNav({
+  chapters,
+  current,
+  onSelectStep,
+  backHref,
+  issueIndex,
+  issueTotal,
+  onPrevIssue,
+  onNextIssue,
+}: {
+  chapters: Chapter[];
+  current: IssueStep;
+  onSelectStep: (step: IssueStep) => void;
+  backHref: string;
+  issueIndex: number;
+  issueTotal: number;
+  onPrevIssue: () => void;
+  onNextIssue: () => void;
+}) {
   return (
-    <nav aria-label="Project steps" className="sticky top-0 z-20 h-11 shrink-0 border-b border-line bg-canvas/90 backdrop-blur-sm">
-      <div className="mx-auto flex h-full w-full max-w-[1040px] items-center gap-1 px-5 lg:px-10">
-        <Link href={backHref} className="focus-ring mr-2 inline-flex h-8 items-center gap-1 rounded-md px-2 text-[13px] text-fg-muted hover:bg-surface-hover hover:text-fg xl:hidden">
-          <ArrowLeft className="size-3.5" aria-hidden="true" />
-          Issues
-        </Link>
-        {chapters.map((chapter, i) => {
-          const active = chapter.id === current && !chapter.locked;
-          return (
-            <button
-              key={chapter.id}
-              type="button"
-              aria-label={chapter.label}
-              disabled={chapter.locked}
-              onClick={() => document.getElementById(`chapter-${chapter.id}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })}
-              className={cn(
-                'focus-ring inline-flex h-8 items-center gap-2 rounded-md px-2 text-[13px] transition-colors disabled:cursor-not-allowed',
-                chapter.locked ? 'text-fg-faint' : active ? 'font-medium text-fg' : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
-              )}
-            >
-              <span
-                aria-hidden="true"
+    <div className="sticky top-0 z-20 shrink-0 border-b border-line bg-canvas/90 backdrop-blur-sm">
+      <div className="mx-auto flex h-11 w-full max-w-[1040px] items-center justify-between gap-2 px-5 lg:px-10">
+        <div className="flex min-w-0 items-center gap-2">
+          <Link href={backHref} className="focus-ring inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-[13px] text-fg-muted hover:bg-surface-hover hover:text-fg">
+            <ArrowLeft className="size-3.5" aria-hidden="true" />
+            All issues
+          </Link>
+          {issueTotal > 0 && issueIndex >= 0 && (
+            <div className="flex shrink-0 items-center gap-1 text-meta text-fg-subtle">
+              <span className="font-mono tabular-nums">
+                Issue {issueIndex + 1} of {issueTotal}
+              </span>
+              <button
+                type="button"
+                aria-label="Previous issue"
+                disabled={issueIndex <= 0}
+                onClick={onPrevIssue}
+                className="focus-ring inline-flex size-6 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronLeft className="size-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label="Next issue"
+                disabled={issueIndex >= issueTotal - 1}
+                onClick={onNextIssue}
+                className="focus-ring inline-flex size-6 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronRight className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <nav aria-label="Project steps" className="flex items-center gap-1">
+          {chapters.map((chapter, i) => {
+            const active = chapter.id === current && !chapter.locked;
+            return (
+              <button
+                key={chapter.id}
+                type="button"
+                aria-label={chapter.label}
+                aria-current={active ? 'step' : undefined}
+                disabled={chapter.locked}
+                onClick={() => onSelectStep(chapter.id)}
                 className={cn(
-                  'flex size-5 items-center justify-center rounded-full font-mono text-2xs tabular-nums',
-                  active
-                    ? 'bg-fg text-white'
-                    : chapter.done
-                      ? 'bg-success-bg text-success'
-                      : chapter.locked
-                        ? 'shadow-[inset_0_0_0_1px_#E8E6E1]'
-                        : 'shadow-[inset_0_0_0_1px_#D6D3CC]',
+                  'focus-ring inline-flex h-8 items-center gap-2 rounded-md px-2 text-[13px] transition-colors disabled:cursor-not-allowed',
+                  chapter.locked ? 'text-fg-faint' : active ? 'font-medium text-fg' : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
                 )}
               >
-                {chapter.done ? <Check className="size-3" strokeWidth={3} /> : i + 1}
-              </span>
-              <span className="hidden min-[480px]:inline">{chapter.label}</span>
-            </button>
-          );
-        })}
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'flex size-5 items-center justify-center rounded-full font-mono text-2xs tabular-nums',
+                    active
+                      ? 'bg-fg text-white'
+                      : chapter.done
+                        ? 'bg-success-bg text-success'
+                        : chapter.locked
+                          ? 'shadow-[inset_0_0_0_1px_#E8E6E1]'
+                          : 'shadow-[inset_0_0_0_1px_#D6D3CC]',
+                  )}
+                >
+                  {chapter.done ? <Check className="size-3" strokeWidth={3} /> : i + 1}
+                </span>
+                <span className="hidden min-[540px]:inline">{chapter.label}</span>
+              </button>
+            );
+          })}
+        </nav>
       </div>
-    </nav>
+    </div>
   );
 }
 
@@ -152,6 +199,9 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
   const [firstRunDone, setFirstRunDone] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
   const [ingestOpen, setIngestOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const [runToast, setRunToast] = useState<string | null>(null);
   const [activityKind, setActivityKind] = useState<'process' | 'rebuild'>('process');
   const [dismissedSince, setDismissedSince] = useState<string | null>(null);
@@ -163,11 +213,44 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
     return () => clearTimeout(timer);
   }, [runToast]);
 
+  useEffect(() => {
+    if (!moreOpen) return;
+    function onPointerDown(event: MouseEvent) {
+      if (moreRef.current && !moreRef.current.contains(event.target as Node)) setMoreOpen(false);
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setMoreOpen(false);
+      moreTriggerRef.current?.focus();
+    }
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [moreOpen]);
+
   const isDemo = workspace?.ownerType === 'demo';
   const feedbackInbox = useFeedbackInbox(projectId, isDemo || !canFetchPrivate);
-  const selectIssue = useCallback(
-    (id: string) => router.push(`/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}`),
-    [router, projectId],
+  const issueHref = useCallback(
+    (id: string, step: IssueStep = 'issue') => {
+      const params = new URLSearchParams();
+      if (entryMode) params.set('entry', entryMode);
+      if (step !== 'issue') params.set('step', step);
+      const qs = params.toString();
+      return `/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`;
+    },
+    [projectId, entryMode],
+  );
+  const selectIssue = useCallback((id: string) => router.push(issueHref(id)), [router, issueHref]);
+  const selectStep = useCallback(
+    (step: IssueStep) => {
+      if (issueId) router.push(issueHref(issueId, step));
+    },
+    [router, issueId, issueHref],
   );
 
   // Re-hydrate when the sidebar / settings dialog changes this project's name or repos, or an index run finishes.
@@ -435,8 +518,12 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
     if (resumeParam === 'watch' && isPro) setRunToast(`Watching your feedback. New items are processed every ${BACKGROUND_PROCESS_INTERVAL_MIN} min.`);
     if (resumeParam === 'private-repo') projects?.openSettings(projectId);
     if (resumeParam === 'solve' && selectedCluster && !ws.selectedSolutionSet) requestSolve(selectedCluster.id);
+    const params = new URLSearchParams();
+    if (entryMode) params.set('entry', entryMode);
+    if (resumeParam === 'solve' && issueId) params.set('step', 'approach');
+    const qs = params.toString();
     const path = `/projects/${encodeURIComponent(projectId)}${issueId ? `/issues/${encodeURIComponent(issueId)}` : ''}`;
-    router.replace(entryMode ? `${path}?entry=${encodeURIComponent(entryMode)}` : path);
+    router.replace(qs ? `${path}?${qs}` : path);
   }, [ws.status, ws.selectedSolutionSet, billing.loading, resumeParam, unlockedParam, isPro, projects, projectId, selectedCluster, requestSolve, router, issueId, entryMode]);
 
   const openBYOK = byok.openBYOKModal;
@@ -523,17 +610,21 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
   const solving = solvingClusterId !== null && solvingClusterId === selectedCluster?.id;
   const hasSpec = Boolean(ws.selectedSolutionSet && compiledSpec);
   const optionChosen = compiledSpec?.selectedOptionTier != null;
+  const allGatesResolved =
+    optionChosen && compiledSpec?.readiness.resolvedGatesCount === compiledSpec?.readiness.totalGatesCount;
   const chapters: Chapter[] = [
-    { id: 'opportunity', label: 'Issue', done: true, locked: false },
+    { id: 'issue', label: 'Issue', done: true, locked: false },
     { id: 'approach', label: 'Approach', done: optionChosen, locked: false },
-    {
-      id: 'decisions',
-      label: 'Decisions',
-      done: optionChosen && compiledSpec?.readiness.resolvedGatesCount === compiledSpec?.readiness.totalGatesCount,
-      locked: !hasSpec,
-    },
+    { id: 'decisions', label: 'Decisions', done: allGatesResolved, locked: !hasSpec },
     { id: 'ship', label: 'Ship', done: false, locked: !hasSpec },
   ];
+  const requestedStep = resumeParam === 'solve' ? 'approach' : parseIssueStep(searchParams.get('step'));
+  const activeStep: IssueStep = (requestedStep === 'decisions' || requestedStep === 'ship') && !hasSpec ? 'approach' : requestedStep;
+  const issueIndex = selectedCluster ? ws.rankedClusters.findIndex((r) => r.clusterId === selectedCluster.id) : -1;
+  const stepIssueByDelta = (delta: 1 | -1) => {
+    const target = ws.rankedClusters[issueIndex + delta];
+    if (target) selectIssue(target.clusterId);
+  };
 
   // Solving needs every repo the issue touches (and at least one repo overall) to be indexed.
   const unindexedForIssue = selectedCluster
@@ -555,6 +646,117 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
   const overview = !issueId;
   const repoCountLabel = `${repos.length} ${repos.length === 1 ? 'repo' : 'repos'}`;
   const Name = overview ? 'h1' : 'span';
+  const stepFooter = (() => {
+    if (!selectedCluster) return null;
+    const prevMap: Record<IssueStep, IssueStep | null> = {
+      issue: null,
+      approach: 'issue',
+      decisions: 'approach',
+      ship: 'decisions',
+    };
+    const prev = prevMap[activeStep];
+    let next: { step: IssueStep; label: string; disabled: boolean; primary: boolean; reason?: string } | null = null;
+    if (activeStep === 'issue') {
+      next = { step: 'approach', label: 'Continue to Approach', disabled: false, primary: true };
+    } else if (activeStep === 'approach') {
+      next = {
+        step: 'decisions',
+        label: 'Continue to Decisions',
+        disabled: !hasSpec || !optionChosen,
+        primary: hasSpec && optionChosen,
+        reason: !hasSpec ? 'Solve this issue first.' : !optionChosen ? 'Select an option above to continue.' : undefined,
+      };
+    } else if (activeStep === 'decisions') {
+      const remaining = (compiledSpec?.readiness.totalGatesCount ?? 0) - (compiledSpec?.readiness.resolvedGatesCount ?? 0);
+      next = {
+        step: 'ship',
+        label: 'Continue to Ship',
+        disabled: !hasSpec,
+        primary: allGatesResolved,
+        reason:
+          !allGatesResolved && remaining > 0
+            ? `${remaining} ${remaining === 1 ? 'decision' : 'decisions'} remaining before shipping.`
+            : undefined,
+      };
+    }
+    return (
+      <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
+        <div>
+          {prev && (
+            <Button variant="ghost" onClick={() => selectStep(prev)}>
+              <ArrowLeft className="size-3.5" aria-hidden="true" />
+              Back
+            </Button>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          {next?.reason && <p className="text-meta text-fg-subtle">{next.reason}</p>}
+          {next && (
+            <Button
+              variant={next.primary ? 'primary' : 'secondary'}
+              disabled={next.disabled}
+              onClick={() => selectStep(next.step)}
+            >
+              {next.label}
+              <ChevronRight className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  })();
+  const queuePane = (
+    <OpportunityQueuePane
+      rankedClusters={ws.rankedClusters}
+      clusters={ws.clusters}
+      activeLens={ws.activeLens}
+      onLensChange={ws.setActiveLens}
+      selectedClusterId={ws.selectedClusterId}
+      onSelectCluster={selectIssue}
+      signalsById={ws.signalsById}
+      onSelectCitation={ws.openEvidenceForSignal}
+      manifest={ws.manifest}
+      primaryRepoFullName={primaryRepo}
+      onClusterAction={ws.applyClusterAction}
+      sinceLastVisit={sinceLastVisit}
+      onDismissSinceLastVisit={dismissSinceLastVisit}
+      demo={isDemo}
+      initialLimit={5}
+      emptyState={
+        <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
+          <span className="flex size-10 items-center justify-center rounded-full bg-surface shadow-paper">
+            <Inbox className="size-4 text-fg-subtle" aria-hidden="true" />
+          </span>
+          {!isDemo && ws.pendingCount > 0 ? (
+            <>
+              <p className="text-[13px] font-medium text-fg">
+                {ws.pendingCount} {ws.pendingCount === 1 ? 'item' : 'items'} waiting to be processed.
+              </p>
+              {processing.mode === 'none' && (
+                <Button variant="primary" onClick={watchFeedback}>
+                  Watch my feedback
+                </Button>
+              )}
+              <Button variant={processing.mode === 'none' ? 'ghost' : 'secondary'} onClick={() => processNow({})} disabled={feedbackStream.isStreaming}>
+                Process now
+              </Button>
+            </>
+          ) : (
+            <>
+              <p className="text-[13px] font-medium text-fg">No issues yet</p>
+              <p className="text-meta text-fg-subtle">Add customer feedback and SignalSpec turns it into prioritized issues.</p>
+              {!isDemo && (
+                <Button variant="secondary" onClick={() => setIngestOpen(true)} disabled={addFeedbackBlocked}>
+                  <Upload className="size-3.5" aria-hidden="true" />
+                  Add feedback
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      }
+    />
+  );
   const ahaProps = {
     projectId,
     rankedClusters: ws.rankedClusters,
@@ -574,9 +776,17 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-canvas">
       {/* ---- Project header ------------------------------------------------ */}
-      <header className="relative z-30 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line bg-canvas/90 px-4 py-2 backdrop-blur-sm md:h-13 md:flex-nowrap md:py-0 lg:px-5">
+      <header className="relative z-30 flex h-13 shrink-0 items-center gap-3 border-b border-line bg-canvas/90 px-4 backdrop-blur-sm lg:px-5">
         <div className="flex min-w-0 items-center gap-2">
-          <Name className="truncate text-[13px] font-semibold text-fg max-lg:hidden" title={workspace.name}>
+          <Link
+            href="/projects"
+            className="focus-ring inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-[13px] text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+          >
+            <ArrowLeft className="size-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Home</span>
+          </Link>
+          <span aria-hidden="true" className="h-4 w-px shrink-0 bg-line max-sm:hidden" />
+          <Name className="truncate text-[13px] font-semibold text-fg" title={workspace.name}>
             {workspace.name}
           </Name>
           {isDemo ? (
@@ -592,6 +802,9 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
               {repoCountLabel}
             </button>
           )}
+        </div>
+
+        <div className="mx-auto flex min-w-0 items-center gap-2">
           {indexingCount > 0 && (
             <span className="inline-flex shrink-0 items-center gap-1 text-meta text-info">
               <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
@@ -615,23 +828,6 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
               {feedbackStream.isStreaming && !ingestOpen && feedbackRail}
             </BackgroundStatus>
           )}
-        </div>
-
-        <div className="order-last flex w-full min-w-0 items-center gap-2 md:order-none md:mx-auto md:w-auto">
-          {latestRun && (
-            <span className="text-meta text-fg-subtle">
-              <span className="font-mono tabular-nums text-fg">{quoteCount}</span> signals ·{' '}
-              <span className="font-mono tabular-nums text-fg">{ws.dedupResult.uniqueAccountCount}</span> accounts
-            </span>
-          )}
-          {latestRun && !ws.dedupResult.authorDedupVerified && (
-            <span
-              role="img"
-              aria-label="Unverified unique authors — deduped by text similarity"
-              title="Unverified unique authors — deduped by text similarity"
-              className="size-1.5 shrink-0 rounded-full bg-warning-solid"
-            />
-          )}
           {ws.syncError && (
             <Badge tone="danger" dot title={ws.syncError}>
               Sync failed
@@ -639,17 +835,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
           )}
         </div>
 
-        <div className="ml-auto flex items-center gap-1">
-          {!isDemo && <CreditMeter status={billing.status} usingOwnKey={usingOwnKey} className="mr-1" />}
-          {isAnon && (
-            <a
-              href={`/api/auth/github/login?returnTo=${encodeURIComponent(here)}`}
-              title="Projects you start without signing in are kept for 24 hours."
-              className={buttonClasses('secondary', 'sm')}
-            >
-              Save this project
-            </a>
-          )}
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           <Button
             size="sm"
             variant="ghost"
@@ -666,115 +852,132 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
               </span>
             )}
           </Button>
-          <Button size="sm" variant="secondary" onClick={ws.openEvidenceDrawer} disabled={!latestRun} className="min-h-8 min-w-8 sm:min-h-0 sm:min-w-0" title="Evidence">
-            <ScrollText className="size-3.5" aria-hidden="true" />
-            <span className="sr-only sm:not-sr-only">Evidence</span>
-            <span className="rounded-full bg-surface-hover px-1.5 font-mono text-2xs tabular-nums text-fg-muted">{ws.effectiveSignals.length}</span>
-          </Button>
+          <div ref={moreRef} className="relative">
+            <Button
+              ref={moreTriggerRef}
+              size="sm"
+              variant="ghost"
+              aria-label="More"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen((v) => !v)}
+              className="size-8 p-0"
+            >
+              <MoreHorizontal className="size-4" aria-hidden="true" />
+            </Button>
+            {moreOpen && (
+              <div
+                role="menu"
+                aria-label="Project menu"
+                className="absolute right-0 top-full z-40 mt-1.5 flex w-60 flex-col gap-0.5 rounded-paper bg-surface p-1.5 shadow-overlay"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!latestRun}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    ws.openEvidenceDrawer();
+                  }}
+                  className="focus-ring flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13px] text-fg transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <ScrollText className="size-3.5 text-fg-subtle" aria-hidden="true" />
+                  <span>Evidence</span>
+                  <span className="ml-auto font-mono text-2xs tabular-nums text-fg-subtle">({ws.effectiveSignals.length})</span>
+                </button>
+                {!isDemo && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      openSettings();
+                    }}
+                    className="focus-ring flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13px] text-fg transition-colors hover:bg-surface-hover"
+                  >
+                    <Settings className="size-3.5 text-fg-subtle" aria-hidden="true" />
+                    <span>Project settings</span>
+                  </button>
+                )}
+                {!isDemo && (
+                  <div className="my-1 border-t border-line px-2.5 pt-2 pb-1">
+                    <CreditMeter status={billing.status} usingOwnKey={usingOwnKey} />
+                  </div>
+                )}
+                {isAnon && (
+                  <a
+                    role="menuitem"
+                    href={`/api/auth/github/login?returnTo=${encodeURIComponent(here)}`}
+                    title="Projects you start without signing in are kept for 24 hours."
+                    onClick={() => setMoreOpen(false)}
+                    className="focus-ring flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-[13px] font-medium text-info transition-colors hover:bg-info-bg"
+                  >
+                    Save this project
+                  </a>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
-      {/* ---- Issues rail + detail ----------------------------------------- */}
-      <div className="flex min-h-0 flex-1 flex-col xl:flex-row">
-        <aside
+      {/* ---- Main: single-column overview OR step-by-step issue view ------ */}
+      <main id="workspace-main" className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+        {selectedCluster && (
+          <ChapterNav
+            chapters={chapters}
+            current={activeStep}
+            onSelectStep={selectStep}
+            backHref={`/projects/${encodeURIComponent(projectId)}`}
+            issueIndex={issueIndex}
+            issueTotal={ws.rankedClusters.length}
+            onPrevIssue={() => stepIssueByDelta(-1)}
+            onNextIssue={() => stepIssueByDelta(1)}
+          />
+        )}
+
+        <div
           className={cn(
-            'w-full shrink-0 overflow-y-auto border-line xl:w-[340px] xl:border-r',
-            firstRun ? 'hidden' : issueId ? 'hidden xl:block' : 'block',
+            'mx-auto flex w-full flex-col px-5 pb-24 pt-8 lg:px-10',
+            selectedCluster ? 'max-w-[920px]' : 'max-w-[760px] gap-8',
           )}
         >
-          {overview && ws.rankedClusters.length > 0 && (
-            <div className="px-4 pt-4 xl:hidden">
-              <AhaSummary {...ahaProps} />
-            </div>
+          {firstRun && (
+            <FirstRunProgress
+              projectId={projectId}
+              repos={repos}
+              onDone={() => {
+                setFirstRunDone(true);
+                void refreshWorkspace();
+              }}
+            />
           )}
-          <OpportunityQueuePane
-            rankedClusters={ws.rankedClusters}
-            clusters={ws.clusters}
-            activeLens={ws.activeLens}
-            onLensChange={ws.setActiveLens}
-            selectedClusterId={ws.selectedClusterId}
-            onSelectCluster={selectIssue}
-            signalsById={ws.signalsById}
-            onSelectCitation={ws.openEvidenceForSignal}
-            manifest={ws.manifest}
-            primaryRepoFullName={primaryRepo}
-            onClusterAction={ws.applyClusterAction}
-            sinceLastVisit={sinceLastVisit}
-            onDismissSinceLastVisit={dismissSinceLastVisit}
-            demo={isDemo}
-            emptyState={
-              <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
-                <span className="flex size-10 items-center justify-center rounded-full bg-surface shadow-paper">
-                  <Inbox className="size-4 text-fg-subtle" aria-hidden="true" />
-                </span>
-                {!isDemo && ws.pendingCount > 0 ? (
-                  <>
-                    <p className="text-[13px] font-medium text-fg">
-                      {ws.pendingCount} {ws.pendingCount === 1 ? 'item' : 'items'} waiting to be processed.
-                    </p>
-                    {processing.mode === 'none' && (
-                      <Button variant="primary" onClick={watchFeedback}>
-                        Watch my feedback
-                      </Button>
-                    )}
-                    <Button variant={processing.mode === 'none' ? 'ghost' : 'secondary'} onClick={() => processNow({})} disabled={feedbackStream.isStreaming}>
-                      Process now
-                    </Button>
-                  </>
-                ) : (
-                  <>
-                    <p className="text-[13px] font-medium text-fg">No issues yet</p>
-                    <p className="text-meta text-fg-subtle">Add customer feedback and SignalSpec turns it into prioritized issues.</p>
-                    {!isDemo && (
-                      <Button variant="secondary" onClick={() => setIngestOpen(true)} disabled={addFeedbackBlocked}>
-                        <Upload className="size-3.5" aria-hidden="true" />
-                        Add feedback
-                      </Button>
-                    )}
-                  </>
-                )}
-              </div>
-            }
-          />
-        </aside>
 
-        <main id="workspace-main" className={cn('relative min-h-0 min-w-0 flex-1 flex-col border-t border-line xl:flex xl:overflow-y-auto xl:border-t-0', issueId || firstRun ? 'flex overflow-y-auto' : 'hidden')}>
-          {selectedCluster && <ChapterNav chapters={chapters} backHref={`/projects/${encodeURIComponent(projectId)}`} />}
+          {!isDemo && !selectedCluster && !firstRun && (
+            <ProjectSetupCard
+              projectId={projectId}
+              repos={repos}
+              hasRun={latestRun !== null}
+              background={processing.mode === 'none' ? null : sourceLine(processing.mode, processing.credential)}
+              onOpenSettings={openSettings}
+              onAddFeedback={() => setIngestOpen(true)}
+            />
+          )}
 
-          <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-18 px-5 pb-24 pt-8 lg:px-10">
-            {firstRun && (
-              <FirstRunProgress
-                projectId={projectId}
-                repos={repos}
-                onDone={() => {
-                  setFirstRunDone(true);
-                  void refreshWorkspace();
-                }}
-              />
-            )}
+          {firstRun ? null : selectedCluster ? (
+            <>
+              {!isDemo && repos.length === 0 && (
+                <Card className="mb-6 flex flex-wrap items-center justify-between gap-3 p-5">
+                  <p className="text-[13px] font-medium text-fg">Connect a repo to write this spec.</p>
+                  <Button variant="primary" onClick={() => setConnectOpen(true)}>
+                    Connect a repo
+                  </Button>
+                </Card>
+              )}
 
-            {!isDemo && !selectedCluster && !firstRun && (
-              <ProjectSetupCard
-                projectId={projectId}
-                repos={repos}
-                hasRun={latestRun !== null}
-                background={processing.mode === 'none' ? null : sourceLine(processing.mode, processing.credential)}
-                onOpenSettings={openSettings}
-                onAddFeedback={() => setIngestOpen(true)}
-              />
-            )}
-
-            {firstRun ? null : selectedCluster ? (
-              <>
-                {!isDemo && repos.length === 0 && (
-                  <Card className="flex flex-wrap items-center justify-between gap-3 p-5">
-                    <p className="text-[13px] font-medium text-fg">Connect a repo to write this spec.</p>
-                    <Button variant="primary" onClick={() => setConnectOpen(true)}>
-                      Connect a repo
-                    </Button>
-                  </Card>
-                )}
+              {(activeStep === 'issue' || activeStep === 'approach') && (
                 <SolutionOptionsComparison
+                  view={activeStep}
                   cluster={selectedCluster}
                   score={selectedScore}
                   primaryRepoFullName={primaryRepo}
@@ -807,53 +1010,52 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
                     ) : null
                   }
                 />
+              )}
 
-                {ws.selectedSolutionSet && compiledSpec && (
-                  <section id="chapter-decisions" className="scroll-mt-14">
-                    <InteractiveSpecCompiler
-                      compiledSpec={compiledSpec}
-                      decisionGates={ws.selectedSolutionSet.decisionGates}
-                      primaryRepoFullName={primaryRepo}
-                      signalsById={ws.signalsById}
-                      onSelectCitation={ws.openEvidenceForSignal}
-                      onSetGateChoice={(gateId, choice) => ws.setGateChoice(selectedCluster.id, gateId, choice)}
-                    />
-                  </section>
-                )}
+              {activeStep === 'decisions' && ws.selectedSolutionSet && compiledSpec && (
+                <section id="chapter-decisions" className="scroll-mt-14">
+                  <InteractiveSpecCompiler
+                    compiledSpec={compiledSpec}
+                    decisionGates={ws.selectedSolutionSet.decisionGates}
+                    primaryRepoFullName={primaryRepo}
+                    signalsById={ws.signalsById}
+                    onSelectCitation={ws.openEvidenceForSignal}
+                    onSetGateChoice={(gateId, choice) => ws.setGateChoice(selectedCluster.id, gateId, choice)}
+                  />
+                </section>
+              )}
 
-                {ws.selectedSolutionSet && compiledSpec && (
-                  <section id="chapter-ship" className="flex scroll-mt-14 flex-col gap-4">
-                    <h2 className="font-display text-display-sm font-medium text-fg">Ship</h2>
-                    <DualHandoffPanel
-                      workspaceId={workspace.id}
-                      repoFullName={primaryRepo}
-                      repoSource={workspace.repoSource}
-                      cluster={selectedCluster}
-                      compiledSpec={compiledSpec}
-                      locked={!isPro}
-                    />
-                  </section>
-                )}
-              </>
-            ) : issueId ? (
-              <div className="flex min-h-[40vh] flex-col items-center justify-center gap-3 text-center">
-                <p className="text-[13px] text-fg-muted">This issue changed after new feedback was added.</p>
-                <Link href={`/projects/${encodeURIComponent(projectId)}`} className={buttonClasses('secondary', 'md')}>
-                  Back to issues
-                </Link>
-              </div>
-            ) : ws.rankedClusters.length > 0 ? (
-              <AhaSummary {...ahaProps} />
-            ) : (
-              latestRun && (
-                <div className="flex min-h-[40vh] flex-col items-center justify-center">
-                  <p className="text-[13px] text-fg-muted">Nothing to solve yet.</p>
-                </div>
-              )
-            )}
-          </div>
-        </main>
-      </div>
+              {activeStep === 'ship' && ws.selectedSolutionSet && compiledSpec && (
+                <section id="chapter-ship" className="flex scroll-mt-14 flex-col gap-4">
+                  <h2 className="font-display text-display-sm font-medium text-fg">Ship</h2>
+                  <DualHandoffPanel
+                    workspaceId={workspace.id}
+                    repoFullName={primaryRepo}
+                    repoSource={workspace.repoSource}
+                    cluster={selectedCluster}
+                    compiledSpec={compiledSpec}
+                    locked={!isPro}
+                  />
+                </section>
+              )}
+
+              {stepFooter}
+            </>
+          ) : issueId ? (
+            <div className="flex min-h-[40vh] flex-col items-center justify-center gap-3 text-center">
+              <p className="text-[13px] text-fg-muted">This issue changed after new feedback was added.</p>
+              <Link href={`/projects/${encodeURIComponent(projectId)}`} className={buttonClasses('secondary', 'md')}>
+                Back to issues
+              </Link>
+            </div>
+          ) : (
+            <>
+              {ws.rankedClusters.length > 0 && <AhaSummary {...ahaProps} variant="start-here" />}
+              {queuePane}
+            </>
+          )}
+        </div>
+      </main>
 
       {/* ---- Demo coach marks (never modal: lens shortcuts stay live) ---- */}
       {showTour && isDemo && ws.rankedClusters[0] && (
@@ -938,6 +1140,7 @@ export function WorkspaceShell({ projectId, initialData }: WorkspaceShellProps) 
         activeCluster={selectedCluster}
         repoGraphs={ws.repoGraphs}
         primaryRepoFullName={primaryRepo}
+        stats={{ signals: quoteCount, accounts: ws.dedupResult.uniqueAccountCount }}
         onUpdateSignalOverride={ws.updateSignalOverride}
       />
       <ConnectRepoDialog open={connectOpen} onClose={() => setConnectOpen(false)} projectId={projectId} />

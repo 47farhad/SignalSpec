@@ -303,14 +303,15 @@ describe('WorkspaceShell onboarding', () => {
     await waitFor(() => expect(upgrades).toHaveLength(1));
     expect(upgrades[0]).toMatchObject({ variant: 'credits', resume: '/projects/p1/issues/CL-03?resume=solve' });
     expect(calls.some((c) => c.url.includes('/solve'))).toBe(false);
-    expect(nav.replace).toHaveBeenCalledWith('/projects/p1/issues/CL-03');
+    expect(nav.replace).toHaveBeenCalledWith('/projects/p1/issues/CL-03?step=approach');
   });
 
-  it('shows Save this project and the credit meter for an anonymous project, but not for the demo', async () => {
+  it('shows Save this project and the credit meter for an anonymous project inside More menu, but not for the demo', async () => {
     stubShellFetch({ plan: 'anon', remaining: 2 });
     renderShell('p1', liveProject());
 
-    const save = await screen.findByRole('link', { name: 'Save this project' });
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    const save = await screen.findByRole('menuitem', { name: 'Save this project' });
     expect(save.getAttribute('href')).toMatch(/^\/api\/auth\/github\/login\?returnTo=/);
     expect((await screen.findAllByText(/free specs left/)).length).toBeGreaterThan(0);
     cleanup();
@@ -318,7 +319,8 @@ describe('WorkspaceShell onboarding', () => {
     stubShellFetch({ plan: 'anon', remaining: 2 });
     renderShell('demo-dub', createDemoDubWorkspaceSnapshot());
     await screen.findByRole('heading', { level: 1 });
-    expect(screen.queryByRole('link', { name: 'Save this project' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(screen.queryByRole('menuitem', { name: 'Save this project' })).not.toBeInTheDocument();
     expect(screen.queryByText(/free specs left/)).not.toBeInTheDocument();
   });
 
@@ -329,6 +331,6 @@ describe('WorkspaceShell onboarding', () => {
 
     expect(await screen.findByRole('heading', { name: 'Reading your feedback' })).toBeInTheDocument();
     await waitFor(() => expect(calls.some((c) => c.url === '/api/signals/run')).toBe(true));
-    expect(screen.getByRole('complementary', { hidden: true })).toHaveClass('hidden');
+    expect(screen.queryByRole('region', { name: 'Prioritized issues' })).not.toBeInTheDocument();
   });
 });

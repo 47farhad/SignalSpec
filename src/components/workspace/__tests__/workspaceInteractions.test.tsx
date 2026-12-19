@@ -30,7 +30,12 @@ const route = vi.hoisted(() => {
 
 vi.mock('next/navigation', async () => {
   const { useSyncExternalStore } = await import('react');
-  route.push = vi.fn((url: string) => route.set({ issueId: /\/issues\/([^/?]+)/.exec(url)?.[1] }));
+  route.push = vi.fn((url: string) =>
+    route.set({
+      issueId: /\/issues\/([^/?]+)/.exec(url)?.[1],
+      search: url.includes('?') ? url.split('?')[1] : '',
+    }),
+  );
   return {
     useRouter: () => ({ push: route.push, replace: route.push }),
     useParams: () => useSyncExternalStore(route.subscribe, route.get),
@@ -67,7 +72,6 @@ async function mountShell(entryMode?: string, issueId: string | null = 'CL-03') 
 }
 
 const press = (key: string) => fireEvent.keyDown(window, { key });
-const signalsPill = () => screen.getByText(/\bsignals\b/, { selector: 'header span' });
 const queue = () => screen.getByRole('region', { name: 'Prioritized issues' });
 const queueItem = (clusterId: string) => {
   const item = queue().querySelector<HTMLElement>(`li[data-cluster-id="${clusterId}"]`);
@@ -79,6 +83,9 @@ const rankOf = (clusterId: string) => within(queueItem(clusterId)).getByText(/^#
 const priorityOf = (clusterId: string) => within(queueItem(clusterId)).getByText(/^\d+\.\d{2}$/).textContent;
 const effortOf = (clusterId: string) => within(queueItem(clusterId)).getAllByText(/^Est\. E0 /).map((el) => el.textContent);
 const selectCluster = (clusterId: string) => fireEvent.click(within(queueItem(clusterId)).getByRole('heading', { level: 3 }));
+const goToStep = (label: 'Issue' | 'Approach' | 'Decisions' | 'Ship') =>
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Project steps' })).getByRole('button', { name: label }));
+const backToIssues = () => act(() => route.set({}));
 const lensRadio = (name: RegExp) => within(screen.getByRole('radiogroup', { name: 'Strategy lens' })).getByRole('radio', { name });
 
 /** Expected per-cluster score straight from the deterministic engine (same inputs the workspace store feeds it). */
@@ -101,7 +108,7 @@ function engineScore(
 
 describe('strategy lens re-ranking', () => {
   it('starts on Balanced with CL-03 ranked #1', async () => {
-    await mountShell();
+    await mountShell(undefined, null);
     expect(lensRadio(/Balanced/)).toBeChecked();
     expect(queueOrder()[0]).toBe('CL-03');
     expect(rankOf('CL-03')).toBe('#1');
@@ -109,7 +116,7 @@ describe('strategy lens re-ranking', () => {
   });
 
   it('re-ranks instantly on click and on the 1 / 2 / 3 shortcuts with zero extra network calls', async () => {
-    await mountShell();
+    await mountShell(undefined, null);
     const callsAfterMount = fetchMock.mock.calls.length;
     const selectedTitle = screen.getByRole('heading', { level: 1 }).textContent;
 
@@ -140,15 +147,14 @@ describe('strategy lens re-ranking', () => {
     ).map((r) => r.clusterId);
     expect(queueOrder()).toEqual(expected);
 
-    // The opened cluster is latched; lens switches never move the selection or touch the network.
+    // Lens switches never touch the network or change the project heading.
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(selectedTitle);
     expect(fetchMock.mock.calls).toHaveLength(callsAfterMount);
     expect(fetchMock.mock.calls.every(([url]) => String(url) === '/api/auth/me')).toBe(true);
   });
 
   it('ignores lens shortcuts while typing in a field', async () => {
-    await mountShell();
-    selectCluster('CL-02');
+    await mountShell(undefined, null);
     fireEvent.click(within(queueItem('CL-02')).getByRole('button', { name: /Edit \/ Override/ }));
     fireEvent.keyDown(screen.getByLabelText('Add module path'), { key: '3' });
     expect(lensRadio(/Balanced/)).toBeChecked();
@@ -168,7 +174,7 @@ describe('cluster overrides', () => {
   };
 
   it('recomputes provisional E0 and priority live when a schema module is added, then restores on removal', async () => {
-    await mountShell();
+    await mountShell(undefined, null);
     const baseline = engineScore('CL-02');
     const before = { effort: effortOf('CL-02'), priority: priorityOf('CL-02') };
     expect(before.effort).toEqual([`Est. E0 ${baseline.effort.score.toFixed(1)}`]);
@@ -197,7 +203,7 @@ describe('cluster overrides', () => {
   });
 
   it('lowers E0 when a module is removed and shows an empty-state when all are gone', async () => {
-    await mountShell();
+    await mountShell(undefined, null);
     const original = createDemoDubWorkspaceSnapshot().latestRun!.clusters[1].mappedModules;
     const card = openOverride('CL-02');
     fireEvent.click(within(card).getByLabelText(`Remove ${original[0]}`));
@@ -208,7 +214,7 @@ describe('cluster overrides', () => {
   });
 
   it('merges two clusters: queue shrinks 4 → 3 and signals are combined into the target', async () => {
-    await mountShell();
+    await mountShell(undefined, null);
     expect(queueOrder()).toHaveLength(4);
 
     const card = openOverride('CL-04');
@@ -216,15 +222,18 @@ describe('cluster overrides', () => {
     fireEvent.change(within(card).getByLabelText('Merge target cluster'), { target: { value: 'CL-03' } });
     fireEvent.click(within(card).getByRole('button', { name: /Merge into CL-03/ }));
 
+    // Merging selects the target issue; check the target detail header first, then verify the queue.
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(createDemoDubWorkspaceSnapshot().latestRun!.clusters[2].title);
+    expect(screen.getByText('+ CL-04')).toBeInTheDocument();
+
+    backToIssues();
     expect(queueOrder()).toHaveLength(3);
     expect(queueOrder()).not.toContain('CL-04');
     expect(screen.getByText('3 issues')).toBeInTheDocument();
 
-    // CL-03 absorbs CL-04's 5 signals (6 + 5 = 11): 5 chips on the card + "+6" overflow, merge badge in the detail header.
+    // CL-03 absorbs CL-04's 5 signals (6 + 5 = 11): 5 chips on the card + "+6" overflow.
     const target = queueItem('CL-03');
     expect(within(target).getByText('+6')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(createDemoDubWorkspaceSnapshot().latestRun!.clusters[2].title);
-    expect(screen.getByText('+ CL-04')).toBeInTheDocument();
 
     const mutation: ClusterMutationAction = { action: 'merge', sourceClusterId: 'CL-04', targetClusterId: 'CL-03' };
     const expected = engineScore('CL-03', { mutations: [mutation] });
@@ -233,7 +242,7 @@ describe('cluster overrides', () => {
   });
 
   it('splits selected signals out into a brand-new cluster', async () => {
-    await mountShell();
+    await mountShell(undefined, null);
     const card = openOverride('CL-02');
     fireEvent.click(within(card).getByRole('radio', { name: 'Split' }));
 
@@ -254,7 +263,7 @@ describe('cluster overrides', () => {
   });
 
   it('refuses to split every signal out of a cluster', async () => {
-    await mountShell();
+    await mountShell(undefined, null);
     const card = openOverride('CL-04');
     fireEvent.click(within(card).getByRole('radio', { name: 'Split' }));
     for (const checkbox of within(card).getAllByRole('checkbox')) fireEvent.click(checkbox);
@@ -272,8 +281,7 @@ describe('evidence drawer citation sync', () => {
   const drawer = () => screen.getByRole('dialog', { name: 'Evidence' });
 
   async function openS04FromQueue() {
-    await mountShell();
-    selectCluster('CL-01');
+    await mountShell(undefined, null);
     fireEvent.click(within(queueItem('CL-01')).getByRole('button', { name: '[S-04]' }));
     return drawer();
   }
@@ -289,17 +297,25 @@ describe('evidence drawer citation sync', () => {
 
     const card = dialog.querySelector<HTMLElement>('[data-signal-card="S-04"]')!;
     expect(within(card).getByText(`“${S04.verbatimQuote}”`)).toBeInTheDocument();
-    expect(within(dialog).getByRole('radio', { name: /Active Cluster \(7\)/ })).toBeChecked();
+    expect(within(dialog).getByRole('radio', { name: /All Signals \(24\)/ })).toBeChecked();
   });
 
   it('syncs from other citation surfaces: Problem Statement, contradiction card, and transcript clicks', async () => {
-    await mountShell();
-    selectCluster('CL-01');
+    await mountShell(undefined, 'CL-01');
 
-    // Problem Statement inline [S-06]
+    // Contradiction card Side A [S-05] (on Issue step)
+    const contradiction = screen.getByText('Self-Serve Reusable 7-Day Invite Links').closest('div')!.parentElement!;
+    fireEvent.click(within(contradiction).getByRole('button', { name: '[S-05]' }));
+    let dialog = drawer();
+    expect(dialog.querySelector('[data-signal-span="S-05"]')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close panel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Problem Statement inline [S-06] (on Decisions step)
+    goToStep('Decisions');
     const problem = screen.getByRole('heading', { name: /Problem Statement/ }).closest('div')!.parentElement!;
     fireEvent.click(within(problem).getAllByRole('button', { name: '[S-06]' })[0]);
-    let dialog = drawer();
+    dialog = drawer();
     expect(dialog.querySelector('[data-signal-span="S-06"]')).toHaveAttribute('aria-pressed', 'true');
     expect(dialog.querySelector('[data-signal-card="S-06"]')).toBeInTheDocument();
 
@@ -307,15 +323,6 @@ describe('evidence drawer citation sync', () => {
     fireEvent.click(dialog.querySelector<HTMLElement>('[data-signal-span="S-01"]')!);
     expect(dialog.querySelector('[data-signal-span="S-01"]')).toHaveAttribute('aria-pressed', 'true');
     expect(dialog.querySelector('[data-signal-span="S-06"]')).toHaveAttribute('aria-pressed', 'false');
-
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Close panel' }));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-
-    // Contradiction card Side A [S-05]
-    const contradiction = screen.getByText('Self-Serve Reusable 7-Day Invite Links').closest('div')!.parentElement!;
-    fireEvent.click(within(contradiction).getByRole('button', { name: '[S-05]' }));
-    dialog = drawer();
-    expect(dialog.querySelector('[data-signal-span="S-05"]')).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('recomputes the workspace score when the segment is changed inline, then restores on reset', async () => {
@@ -333,10 +340,10 @@ describe('evidence drawer citation sync', () => {
     expect(priorityOf('CL-01')).toBe(baseline);
   });
 
-  it('excludes a signal from scoring and updates the header count and priority deterministically', async () => {
+  it('excludes a signal from scoring and updates the drawer count and priority deterministically', async () => {
     const dialog = await openS04FromQueue();
     const baseline = priorityOf('CL-01');
-    expect(signalsPill()).toHaveTextContent(/^24 signals/);
+    expect(within(dialog).getByText(/24 signals/)).toBeInTheDocument();
 
     const card = dialog.querySelector<HTMLElement>('[data-signal-card="S-04"]')!;
     const toggle = within(card).getByRole('button', { name: 'Score inclusion for S-04' });
@@ -345,13 +352,13 @@ describe('evidence drawer citation sync', () => {
 
     expect(toggle).toHaveAttribute('aria-pressed', 'true');
     expect(toggle).toHaveTextContent('Excluded');
-    expect(signalsPill()).toHaveTextContent(/^23 signals/);
+    expect(within(dialog).getByText(/23 signals/)).toBeInTheDocument();
     const expected = engineScore('CL-01', { signalOverrides: { 'S-04': { excluded: true } } }).priorityScore.toFixed(2);
     expect(expected).not.toBe(baseline);
     expect(priorityOf('CL-01')).toBe(expected);
 
     fireEvent.click(toggle);
-    expect(signalsPill()).toHaveTextContent(/^24 signals/);
+    expect(within(dialog).getByText(/24 signals/)).toBeInTheDocument();
     expect(priorityOf('CL-01')).toBe(baseline);
   });
 
@@ -380,15 +387,17 @@ describe('option selection and decision gates', () => {
   const patchedLines = () => Array.from(document.querySelectorAll<HTMLElement>('li.patched-line'));
 
   it('resolving DG-02 on CL-01 takes readiness 80% → 100% Agent Ready and patches Sections 3 and 5', async () => {
-    await mountShell();
-    selectCluster('CL-01');
+    await mountShell(undefined, 'CL-01');
 
-    // Seeded state: Option B + DG-01 resolved, DG-02 pending.
+    // Seeded state: Option B on Approach step.
+    goToStep('Approach');
     expect(screen.getByRole('radio', { name: /Select Option B/ })).toBeChecked();
+
+    // DG-01 resolved, DG-02 pending on Decisions step.
+    goToStep('Decisions');
     expect(readinessTotal()).toHaveTextContent('80%');
     expect(screen.queryByText('Agent Ready')).not.toBeInTheDocument();
     expect(screen.getByText('1/2 resolved')).toBeInTheDocument();
-    expect(screen.getByText('1 Decision Gate unresolved')).toBeInTheDocument();
     expect(screen.queryByText(DG02_NON_GOAL)).not.toBeInTheDocument();
     expect(patchedLines().every((li) => li.textContent?.includes('Patched via DG-01'))).toBe(true);
 
@@ -414,22 +423,26 @@ describe('option selection and decision gates', () => {
     const criterion = patchedLines().find((li) => li.textContent?.includes(DG02_CRITERION_FRAGMENT))!;
     expect(criterion).toBeDefined();
     expect(criterion).toHaveTextContent('Patched via DG-02');
-    expect(isBetween(criterion, heading(/Acceptance Criteria & Execution Contract/), screen.getByRole('radiogroup', { name: 'Handoff mode' }))).toBe(true);
+    expect(heading(/Acceptance Criteria & Execution Contract/).compareDocumentPosition(criterion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     // The DG-01 patches are still there alongside the new DG-02 ones.
     expect(patchedLines().some((li) => li.textContent?.includes('Patched via DG-01'))).toBe(true);
   });
 
   it('reflects the cluster slug and final readiness in the Dual Handoff panel (CLI + Engineer packet)', async () => {
-    await mountShell();
-    selectCluster('CL-01');
+    await mountShell(undefined, 'CL-01');
     const slug = 'workspace-invite-rbac-policy';
     const specPath = `.claude/specs/${slug}.md`;
+
+    goToStep('Ship');
     expect(screen.getAllByText(specPath).length).toBeGreaterThan(0);
     expect(screen.getByText('1 Decision Gate unresolved')).toBeInTheDocument();
     expect(screen.getByTestId('cli-command')).toHaveTextContent(slug);
 
+    goToStep('Decisions');
     fireEvent.click(within(screen.getByRole('radiogroup', { name: DG02_QUESTION })).getAllByRole('radio')[1]);
+
+    goToStep('Ship');
     expect(screen.getByText('100% Agent Ready')).toBeInTheDocument();
     expect(screen.queryByText(/Decision Gates? unresolved/)).not.toBeInTheDocument();
     expect(screen.getByTestId('cli-command')).toHaveTextContent(slug);
@@ -447,8 +460,8 @@ describe('option selection and decision gates', () => {
   });
 
   it('lets a decision gate be flipped, swapping the patched lines between options', async () => {
-    await mountShell();
-    selectCluster('CL-01');
+    await mountShell(undefined, 'CL-01');
+    goToStep('Decisions');
     const gate = () => screen.getByRole('radiogroup', { name: DG02_QUESTION });
     fireEvent.click(within(gate()).getAllByRole('radio')[1]);
     expect(screen.getByText(DG02_NON_GOAL)).toBeInTheDocument();
@@ -460,17 +473,20 @@ describe('option selection and decision gates', () => {
   });
 
   it('builds readiness from option selection on an unselected cluster, then to 100% by resolving its gates', async () => {
-    await mountShell();
-    selectCluster('CL-02');
+    await mountShell(undefined, 'CL-02');
 
     // No saved selection: architecture section is gated behind picking Option A / B / C.
+    goToStep('Decisions');
     expect(screen.getByText(/Select Option A, B or C above to compile the architecture section/)).toBeInTheDocument();
     const before = Number(readinessTotal().textContent!.replace('%', ''));
     expect(before).toBeLessThan(50);
 
+    goToStep('Approach');
     fireEvent.click(screen.getByRole('radio', { name: /Select Option A/ }));
-    const afterOption = Number(readinessTotal().textContent!.replace('%', ''));
     expect(screen.getByRole('radio', { name: /Select Option A/ })).toBeChecked();
+
+    goToStep('Decisions');
+    const afterOption = Number(readinessTotal().textContent!.replace('%', ''));
     expect(screen.queryByText(/Select Option A, B or C above/)).not.toBeInTheDocument();
     expect(afterOption).toBeGreaterThan(before);
 
@@ -484,6 +500,8 @@ describe('option selection and decision gates', () => {
     fireEvent.click(within(gates[1]).getAllByRole('radio')[0]);
     expect(readinessTotal()).toHaveTextContent('100%');
     expect(screen.getByText('Agent Ready')).toBeInTheDocument();
+
+    goToStep('Ship');
     expect(screen.getByTestId('cli-command')).toHaveTextContent('bulk-csv-utm-import-truncation');
   });
 });
@@ -506,10 +524,11 @@ describe('Path A demo tour', () => {
     expect(within(tour()!).getByText('The loudest problem, ranked')).toBeInTheDocument();
 
     fireEvent.click(within(tour()!).getByRole('button', { name: 'Next' }));
-    expect(route.push).toHaveBeenCalledWith('/projects/demo-dub/issues/CL-03?entry=demo');
+    expect(route.push).toHaveBeenCalledWith('/projects/demo-dub/issues/CL-03?entry=demo&step=approach');
     expect(within(tour()!).getByText('Pick an approach')).toBeInTheDocument();
 
     fireEvent.click(within(tour()!).getByRole('button', { name: 'Next' }));
+    expect(route.push).toHaveBeenCalledWith('/projects/demo-dub/issues/CL-03?entry=demo&step=ship');
     expect(within(tour()!).getByText('Ship it')).toBeInTheDocument();
     expect(within(tour()!).getByRole('link', { name: 'Try it with my feedback' })).toHaveAttribute('href', '/#try');
 
@@ -522,7 +541,7 @@ describe('Path A demo tour', () => {
     press('Escape');
     expect(tour()).not.toBeInTheDocument();
     expect(route.push).not.toHaveBeenCalledWith('/projects/demo-dub');
-    expect(queueOrder()).toHaveLength(4);
+    expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument();
   });
 
   it('dismisses on the Skip tour button', async () => {
@@ -540,7 +559,7 @@ describe('project routing', () => {
   it('selects an issue by pushing its URL and keeps the demo name as the h1 only on the overview', async () => {
     await mountShell(undefined, null);
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('dubinc/dub');
-    expect(screen.getAllByRole('region', { name: 'Your top issues' }).length).toBeGreaterThan(0);
+    expect(screen.getByRole('region', { name: 'Start here' })).toBeInTheDocument();
 
     selectCluster('CL-01');
     expect(route.push).toHaveBeenCalledWith('/projects/demo-dub/issues/CL-01');
@@ -556,14 +575,17 @@ describe('project routing', () => {
   });
 
   it('steps through issues in rank order with j / k, but not while typing', async () => {
-    await mountShell();
+    await mountShell(undefined, null);
     const order = queueOrder();
+    selectCluster(order[0]!);
+    expect(screen.getByText(`Issue 1 of ${order.length}`)).toBeInTheDocument();
+
     press('j');
     expect(route.push).toHaveBeenLastCalledWith(`/projects/demo-dub/issues/${order[1]}`);
     press('k');
     expect(route.push).toHaveBeenLastCalledWith(`/projects/demo-dub/issues/${order[0]}`);
 
-    selectCluster(order[0]!);
+    backToIssues();
     fireEvent.click(within(queueItem(order[0]!)).getByRole('button', { name: /Edit \/ Override/ }));
     const calls = route.push.mock.calls.length;
     fireEvent.keyDown(screen.getByLabelText('Add module path'), { key: 'j' });
@@ -571,29 +593,32 @@ describe('project routing', () => {
   });
 
   it('returns from an issue to the list with Esc, but not while typing', async () => {
-    await mountShell();
+    await mountShell(undefined, null);
     fireEvent.click(within(queueItem('CL-03')).getByRole('button', { name: /Edit \/ Override/ }));
     fireEvent.keyDown(screen.getByLabelText('Add module path'), { key: 'Escape' });
     expect(route.push).not.toHaveBeenCalledWith('/projects/demo-dub');
+
+    selectCluster('CL-03');
     press('Escape');
     expect(route.push).toHaveBeenLastCalledWith('/projects/demo-dub');
   });
 
   it('shows repo context on the card and in the issue\'s Touches line', async () => {
-    await mountShell();
+    await mountShell(undefined, null);
     expect(within(queueItem('CL-03')).getAllByTitle('dubinc/dub').length).toBeGreaterThan(0);
+    selectCluster('CL-03');
     const touches = screen.getByText('Touches').parentElement!;
     expect(within(touches).getAllByText('dub').length).toBeGreaterThan(0);
   });
 
   it('returns focus to the issue row when leaving the detail for the list', async () => {
     await mountShell();
-    expect(queueItem('CL-03').querySelector('button')).not.toHaveFocus();
     act(() => route.set({}));
     await waitFor(() => expect(queueItem('CL-03').querySelector('button')).toHaveFocus());
   });
 
   it.each(['acme/api:src/jobs/invoice.ts', 'ACME/Api:src/jobs/invoice.ts'])('blocks Solve until every repo the issue touches is indexed (%s)', async (module) => {
+    route.set({ issueId: 'CL-03', search: 'step=approach' });
     const snapshot = createDemoDubWorkspaceSnapshot();
     snapshot.workspace.ownerType = 'github';
     delete snapshot.solutionSetsByClusterId['CL-03'];

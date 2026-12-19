@@ -3,7 +3,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useParams, usePathname, useRouter } from 'next/navigation';
-import { ArrowUpRight, ChevronRight, Github, LoaderCircle, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, Github, Home, LoaderCircle, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
 import type { ProjectListItem, ProjectRepoRef } from '@/types/signalspec';
 import { BILLING, DEMO_WORKSPACE_ID } from '@/lib/constants';
 import { SignalSpecMark } from '@/components/landing/LandingHeader';
@@ -72,6 +72,7 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
   const [busy, setBusy] = useState(false);
   const plusRef = useRef<HTMLButtonElement>(null);
 
+  const isHome = pathname === '/projects';
   const { projects, auth } = ctx;
   const signedIn = auth.status === 'ready' && auth.me.authenticated;
   const githubUser = auth.status === 'ready' ? auth.me.githubUser : undefined;
@@ -244,6 +245,18 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
         <Link href="/" aria-label="SignalSpec home" className="focus-ring rounded-md">
           <SignalSpecMark className="size-5 text-fg" />
         </Link>
+        <Link
+          href="/projects"
+          title="Home"
+          aria-label="Home"
+          aria-current={isHome ? 'page' : undefined}
+          className={cn(
+            'focus-ring inline-flex size-7 items-center justify-center rounded-md text-fg-muted hover:bg-surface-hover hover:text-fg',
+            isHome && 'bg-surface text-fg shadow-paper',
+          )}
+        >
+          <Home className="size-4" aria-hidden="true" />
+        </Link>
         {projects.items.map((project) => (
           <Link
             key={project.id}
@@ -286,6 +299,18 @@ export function ProjectsSidebar({ collapsed = false, onToggleCollapsed, onNaviga
       )}
 
       <div className="flex flex-1 flex-col gap-4 px-2 pb-3">
+        <Link
+          href="/projects"
+          aria-current={isHome ? 'page' : undefined}
+          onClick={onNavigate}
+          className={cn(
+            'focus-ring flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px]',
+            isHome ? 'bg-surface font-medium text-fg shadow-paper' : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
+          )}
+        >
+          <Home className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>Home</span>
+        </Link>
         {signedIn && (
           <section aria-label="Your projects">
             <div className="flex items-center justify-between px-1.5 pb-1">

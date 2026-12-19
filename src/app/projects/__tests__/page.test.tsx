@@ -13,11 +13,6 @@ import { generateMetadata as issuePageMetadata } from '../[projectId]/issues/[is
 const cookieHeader = vi.hoisted(() => ({ value: '' }));
 
 vi.mock('next/headers', () => ({ cookies: async () => ({ toString: () => cookieHeader.value }) }));
-vi.mock('next/navigation', () => ({
-  redirect: (url: string) => {
-    throw new Error(`NEXT_REDIRECT:${url}`);
-  },
-}));
 vi.mock('@/components/projects/ProjectsIndex', () => ({ ProjectsIndex: () => null }));
 
 function signIn(githubUserId: string) {
@@ -30,7 +25,7 @@ function signIn(githubUserId: string) {
   cookieHeader.value = `${SESSION_COOKIES.GITHUB_SESSION_COOKIE}=${encryptPayload(session)}`;
 }
 
-describe('/projects server redirect', () => {
+describe('/projects server page', () => {
   beforeEach(() => {
     delete process.env.GOOGLE_CLOUD_PROJECT;
     delete process.env.K_SERVICE;
@@ -40,21 +35,20 @@ describe('/projects server redirect', () => {
   });
   afterEach(() => resetMemoryDbForTests());
 
-  it('redirects a signed-in user to their most recently updated project', async () => {
+  it('renders ProjectsIndex without redirecting for a signed-in user with projects', async () => {
     await createProject({ githubUserId: '7', name: 'Older' });
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    const latest = await createProject({ githubUserId: '7', name: 'Newer' });
+    await createProject({ githubUserId: '7', name: 'Newer' });
     signIn('7');
-    await expect(ProjectsPage()).rejects.toThrow(`NEXT_REDIRECT:/projects/${latest.id}`);
+    expect(ProjectsPage().type).toBe(ProjectsIndex);
   });
 
-  it('renders the client onboarding for a signed-in user without projects', async () => {
+  it('renders the client onboarding for a signed-in user without projects', () => {
     signIn('8');
-    expect((await ProjectsPage()).type).toBe(ProjectsIndex);
+    expect(ProjectsPage().type).toBe(ProjectsIndex);
   });
 
-  it('renders the client gate when signed out', async () => {
-    expect((await ProjectsPage()).type).toBe(ProjectsIndex);
+  it('renders the client gate when signed out', () => {
+    expect(ProjectsPage().type).toBe(ProjectsIndex);
   });
 
   it('sets per-route metadata for projects, demo, owned project, and issue pages', async () => {

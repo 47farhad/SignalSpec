@@ -3,6 +3,7 @@ import type {
   ListProjectsResponse,
   ProjectRepoInput,
   ProjectResponse,
+  ProjectsOverviewResponse,
   RepoSuggestionsResponse,
 } from '@/types/signalspec';
 
@@ -49,6 +50,7 @@ const projectUrl = (id: string) => `/api/projects/${encodeURIComponent(id)}`;
 
 export const projectsApi = {
   list: () => request<ListProjectsResponse>('/api/projects'),
+  overview: () => request<ProjectsOverviewResponse>('/api/projects/overview'),
   create: (name: string) => request<ProjectResponse>('/api/projects', 'POST', { name }),
   rename: (id: string, name: string) => request<ProjectResponse>(projectUrl(id), 'PATCH', { name }),
   remove: (id: string) => request<DeleteProjectResponse>(projectUrl(id), 'DELETE'),

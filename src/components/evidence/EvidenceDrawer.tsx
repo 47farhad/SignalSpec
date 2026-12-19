@@ -26,6 +26,8 @@ export interface EvidenceDrawerProps {
   /** Indexed repo graphs keyed by `owner/repo`; modules resolve to their own repo (unqualified → primary). */
   repoGraphs?: Record<string, RepoGraph>;
   primaryRepoFullName?: string;
+  /** Optional summary stats shown in the drawer header description. */
+  stats?: { signals: number; accounts: number };
   onUpdateSignalOverride: (signalId: string, patch: SignalUserOverrides) => void;
 }
 
@@ -262,6 +264,7 @@ export function EvidenceDrawer({
   activeCluster,
   repoGraphs,
   primaryRepoFullName = '',
+  stats,
   onUpdateSignalOverride,
 }: EvidenceDrawerProps) {
   const datalistId = useId();
@@ -342,7 +345,11 @@ export function EvidenceDrawer({
       onClose={onClose}
       width="xxl"
       title="Evidence"
-      description="Every highlighted span is an exact match in the scrubbed feedback."
+      description={
+        stats
+          ? `${stats.signals} signals · ${stats.accounts} accounts — every highlighted span is an exact match in the scrubbed feedback.`
+          : 'Every highlighted span is an exact match in the scrubbed feedback.'
+      }
     >
       <div ref={rootRef} className="space-y-4">
         <div className="sticky -top-4 z-10 -mx-6 -mt-4 space-y-2 bg-surface px-6 pb-3 pt-4">

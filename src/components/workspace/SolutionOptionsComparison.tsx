@@ -34,6 +34,8 @@ export interface SolutionOptionsComparisonProps {
   generateDisabledReason?: string | null;
   /** Live Stage 4 `SSEProgressRail` owned by the shell. */
   generationRail?: ReactNode;
+  /** Renders only the Issue step, only the Approach step, or both (default). */
+  view?: 'issue' | 'approach' | 'both';
 }
 
 export const ARCHETYPE_LABELS: Record<SolutionArchetype, string> = {
@@ -107,6 +109,7 @@ export function SolutionOptionsComparison({
   isGenerating,
   generateDisabledReason,
   generationRail,
+  view = 'both',
 }: SolutionOptionsComparisonProps) {
   const [showDetails, setShowDetails] = useState(false);
   const capability = CAPABILITY_LABELS[cluster.dominantCapabilityRelation];
@@ -114,10 +117,17 @@ export function SolutionOptionsComparison({
   const lens = score ? STRATEGY_LENS_CONFIG[score.lens] : null;
   const merged = cluster.mergedFromClusterIds ?? [];
   const touches = cluster.mappedModules.map((module) => splitRepoPath(module, primaryRepoFullName));
+  const quotes = cluster.signalIds
+    .map((id) => signalsById[id])
+    .filter((s): s is SignalUnit => Boolean(s?.verified && !s.excluded))
+    .slice(0, 2);
+  const showIssue = view === 'issue' || view === 'both';
+  const showApproach = view === 'approach' || view === 'both';
 
   return (
     <div className="flex flex-col gap-18">
       {/* ---- Chapter 1 · Issue ---- */}
+      {showIssue && (
       <section id="chapter-opportunity" className="scroll-mt-14">
         <Card className="p-8 lg:p-10">
           <div>
@@ -168,6 +178,21 @@ export function SolutionOptionsComparison({
               {renderTextWithCitations(cluster.summary, signalsById, onSelectCitation)}
             </p>
 
+            {quotes.length > 0 && (
+              <div className="mt-5 flex flex-col gap-3">
+                {quotes.map((q) => (
+                  <figure key={q.id} className="border-l-2 border-line pl-4">
+                    <blockquote className="quote">“{q.verbatimQuote}”</blockquote>
+                    <figcaption className="mt-1 flex flex-wrap items-center gap-x-1.5 text-meta text-fg-subtle">
+                      <span>— {q.authorId ?? q.sourceLabel}</span>
+                      <span aria-hidden="true">·</span>
+                      <CitationChip signalId={q.id} signal={q} onSelect={onSelectCitation} />
+                    </figcaption>
+                  </figure>
+                ))}
+              </div>
+            )}
+
             <div className="mt-5 flex flex-wrap items-center gap-1.5">
               <span className="mr-1 text-meta font-medium text-fg-subtle">Evidence</span>
               {cluster.signalIds.map((id) => (
@@ -185,9 +210,10 @@ export function SolutionOptionsComparison({
               <details className="group/why mt-6">
                 <summary className="focus-ring inline-flex cursor-pointer list-none items-center gap-1 rounded text-meta font-medium text-fg-muted transition-colors hover:text-fg">
                   <ChevronRight className="size-3.5 transition-transform group-open/why:rotate-90" aria-hidden="true" />
-                  Why this ranks #{score.rank}
+                  Details
                 </summary>
                 <div className="mt-3 max-w-[480px] pl-5">
+                  <p className="mb-2 text-meta font-medium text-fg-muted">Why this ranks #{score.rank}</p>
                   <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-meta">
                     <dt className="text-fg-subtle">Priority</dt>
                     <dd className="font-mono tabular-nums text-fg">{score.priorityScore.toFixed(2)}</dd>
@@ -212,6 +238,12 @@ export function SolutionOptionsComparison({
                   </p>
                   <p className="mt-2 text-meta text-fg-subtle">
                     Cluster <span className="font-mono">{cluster.id}</span>
+                    {solutionSet?.clusterFingerprint && (
+                      <>
+                        {' · Fingerprint '}
+                        <span className="font-mono">{solutionSet.clusterFingerprint}</span>
+                      </>
+                    )}
                   </p>
                 </div>
               </details>
@@ -257,8 +289,10 @@ export function SolutionOptionsComparison({
           </div>
         </Card>
       </section>
+      )}
 
       {/* ---- Chapter 2 · Approach ---- */}
+      {showApproach && (
       <section id="chapter-approach" aria-label="Solution options" className="flex scroll-mt-14 flex-col gap-4">
         <div className="flex items-center justify-between gap-3">
           <h2 className="font-display text-display-sm font-medium text-fg" title={solutionSet?.clusterFingerprint}>
@@ -325,6 +359,7 @@ export function SolutionOptionsComparison({
           </Card>
         )}
       </section>
+      )}
     </div>
   );
 }

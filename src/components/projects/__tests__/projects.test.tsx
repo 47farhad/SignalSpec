@@ -742,14 +742,16 @@ describe('project settings', () => {
 // ---------------------------------------------------------------------------
 
 describe('projects index', () => {
-  it('redirects to the most recently updated project', async () => {
+  it('renders the home dashboard without redirecting when projects exist', async () => {
     api({
       'GET /api/projects': () => ({
         projects: [project('old', 'Old', [], '2026-01-01T00:00:00.000Z'), project('new', 'New', [], '2026-02-01T00:00:00.000Z')],
       }),
+      'GET /api/projects/overview': () => ({ overviews: [], failed: [] }),
     });
     mount(<ProjectsIndex />);
-    await waitFor(() => expect(nav.replace).toHaveBeenCalledWith('/projects/new'));
+    expect(await screen.findByRole('heading', { level: 1, name: /Good (morning|afternoon|evening), octo/ })).toBeInTheDocument();
+    expect(nav.replace).not.toHaveBeenCalled();
   });
 
   it('onboards a first project: create, open it, and open Project settings', async () => {

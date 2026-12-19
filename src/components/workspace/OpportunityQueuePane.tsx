@@ -35,6 +35,8 @@ export interface OpportunityQueuePaneProps {
   sinceLastVisit?: SinceLastVisitSummary | null;
   onDismissSinceLastVisit?: () => void;
   demo?: boolean;
+  /** Cap visible rows until "Show all N issues" is clicked. */
+  initialLimit?: number;
   emptyState?: ReactNode;
 }
 
@@ -101,10 +103,12 @@ export function OpportunityQueuePane({
   sinceLastVisit = null,
   onDismissSinceLastVisit,
   demo = false,
+  initialLimit,
   emptyState,
 }: OpportunityQueuePaneProps) {
   const clustersById = useMemo(() => new Map(clusters.map((c) => [c.id, c])), [clusters]);
   const [overrideClusterId, setOverrideClusterId] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
 
   // Opening an issue clears its own marker for this visit; a new summary starts fresh.
   const [cleared, setCleared] = useState<{ summary: SinceLastVisitSummary | null; ids: string[] }>({ summary: sinceLastVisit, ids: [] });
@@ -143,20 +147,24 @@ export function OpportunityQueuePane({
 
   const listRef = useRef<HTMLOListElement>(null);
   useReorderAnimation(listRef, rankedClusters.map((r) => r.clusterId).join('|'));
+  const hasHiddenRows = initialLimit !== undefined && !showAll && rankedClusters.length > initialLimit;
+  const visibleClusters = hasHiddenRows ? rankedClusters.slice(0, initialLimit) : rankedClusters;
 
   return (
-    <section aria-label="Prioritized issues" className="flex flex-col">
-      <div className="sticky top-0 z-10 flex flex-col gap-2.5 bg-canvas/95 px-4 pb-3 pt-4 backdrop-blur-sm">
-        <div className="flex items-baseline justify-between gap-2">
-          <h2 className="text-[13px] font-semibold text-fg">Issues</h2>
-          <span className="text-meta tabular-nums text-fg-subtle">
-            {rankedClusters.length} {rankedClusters.length === 1 ? 'issue' : 'issues'}
-          </span>
+    <section aria-label="Prioritized issues" className="flex flex-col gap-3">
+      {sinceLastVisit && onDismissSinceLastVisit && (
+        <SinceLastVisitBar summary={sinceLastVisit} onSelectIssue={selectIssue} onDismiss={onDismissSinceLastVisit} demo={demo} />
+      )}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-baseline gap-2">
+            <h2 className="text-[13px] font-semibold text-fg">Issues</h2>
+            <span className="text-meta tabular-nums text-fg-subtle">
+              {rankedClusters.length} {rankedClusters.length === 1 ? 'issue' : 'issues'}
+            </span>
+          </div>
+          <StrategyLensSwitcher value={activeLens} onChange={onLensChange} />
         </div>
-        {sinceLastVisit && onDismissSinceLastVisit && (
-          <SinceLastVisitBar summary={sinceLastVisit} onSelectIssue={selectIssue} onDismiss={onDismissSinceLastVisit} demo={demo} />
-        )}
-        <StrategyLensSwitcher value={activeLens} onChange={onLensChange} fullWidth />
         <p aria-live="polite" className="text-meta text-fg-subtle">
           {STRATEGY_LENS_CONFIG[activeLens].description}
         </p>
@@ -165,38 +173,47 @@ export function OpportunityQueuePane({
       {rankedClusters.length === 0 ? (
         emptyState
       ) : (
-        <ol ref={listRef} className="flex flex-col gap-0.5 px-2 pb-4">
-          {rankedClusters.map((score) => {
-            const cluster = clustersById.get(score.clusterId);
-            if (!cluster) return null;
-            return (
-              <li key={cluster.id} data-cluster-id={cluster.id} className="relative">
-                <ClusterCard
-                  cluster={cluster}
-                  score={score}
-                  delta={rankState.deltas[cluster.id] ?? 0}
-                  markers={markersFor(cluster.id)}
-                  selected={cluster.id === selectedClusterId}
-                  onSelect={() => selectIssue(cluster.id)}
-                  signalsById={signalsById}
-                  onSelectCitation={onSelectCitation}
-                  overrideOpen={overrideClusterId === cluster.id}
-                  onToggleOverride={() => setOverrideClusterId((id) => (id === cluster.id ? null : cluster.id))}
-                  manifest={manifest}
-                  primaryRepoFullName={primaryRepoFullName}
-                  otherClusters={clusters.filter((c) => c.id !== cluster.id)}
-                  onClusterAction={(action) => {
-                    onClusterAction(action);
-                    if (action.action === 'merge') {
-                      setOverrideClusterId(null);
-                      onSelectCluster(action.targetClusterId);
-                    }
-                  }}
-                />
-              </li>
-            );
-          })}
-        </ol>
+        <>
+          <ol ref={listRef} className="flex flex-col gap-0.5 pb-2">
+            {visibleClusters.map((score) => {
+              const cluster = clustersById.get(score.clusterId);
+              if (!cluster) return null;
+              return (
+                <li key={cluster.id} data-cluster-id={cluster.id} className="relative">
+                  <ClusterCard
+                    cluster={cluster}
+                    score={score}
+                    delta={rankState.deltas[cluster.id] ?? 0}
+                    markers={markersFor(cluster.id)}
+                    selected={cluster.id === selectedClusterId}
+                    onSelect={() => selectIssue(cluster.id)}
+                    signalsById={signalsById}
+                    onSelectCitation={onSelectCitation}
+                    overrideOpen={overrideClusterId === cluster.id}
+                    onToggleOverride={() => setOverrideClusterId((id) => (id === cluster.id ? null : cluster.id))}
+                    manifest={manifest}
+                    primaryRepoFullName={primaryRepoFullName}
+                    otherClusters={clusters.filter((c) => c.id !== cluster.id)}
+                    onClusterAction={(action) => {
+                      onClusterAction(action);
+                      if (action.action === 'merge') {
+                        setOverrideClusterId(null);
+                        onSelectCluster(action.targetClusterId);
+                      }
+                    }}
+                  />
+                </li>
+              );
+            })}
+          </ol>
+          {hasHiddenRows && (
+            <div className="pt-1">
+              <Button variant="ghost" size="sm" onClick={() => setShowAll(true)}>
+                Show all {rankedClusters.length} issues
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </section>
   );

@@ -28,14 +28,13 @@ export function DemoTour({ topClusterId, issueCount, quoteCount, onSelectRecomme
   const anchors = [`[data-cluster-id="${topClusterId}"]`, '#chapter-approach', '#chapter-ship'];
   const selector = anchors[step - 1];
 
-  // Highlight the step's anchor; re-runs when the route changes because the anchor may only exist on the issue page.
+  // Highlight the step's anchor; re-runs when the route changes because the anchor may only exist on the active step.
   useEffect(() => {
     const el = document.querySelector<HTMLElement>(selector);
     if (!el) return;
     el.classList.add(...RING);
-    el.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
     return () => el.classList.remove(...RING);
-  }, [selector, issueId]);
+  }, [selector, issueId, step]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -64,8 +63,12 @@ export function DemoTour({ topClusterId, issueCount, quoteCount, onSelectRecomme
   ][step - 1];
 
   function next() {
-    if (step === 1) router.push(`/projects/${DEMO_WORKSPACE_ID}/issues/${encodeURIComponent(topClusterId)}?entry=demo`);
-    if (step === 2) onSelectRecommended();
+    const base = `/projects/${DEMO_WORKSPACE_ID}/issues/${encodeURIComponent(topClusterId)}?entry=demo`;
+    if (step === 1) router.push(`${base}&step=approach`);
+    if (step === 2) {
+      onSelectRecommended();
+      router.push(`${base}&step=ship`);
+    }
     setStep(step + 1);
   }
 
