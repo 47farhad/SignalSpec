@@ -6,6 +6,7 @@ import { acquireIngestLease, releaseIngestLease } from "@/lib/db/ingestLeases";
 import {
   getLLMCredentialMetadata,
   loadDecryptedLLMCredential,
+  recordLLMCredentialUse,
   saveAccountVertexEntitlement,
   saveLLMCredential,
 } from "@/lib/db/llmCredentials";
@@ -29,6 +30,7 @@ import { z } from "zod";
 import {
   createVertexEntitlementPayload,
   decryptApiKeyAtRest,
+  EncryptionConfigError,
   encryptApiKeyAtRest,
 } from "@/lib/security/crypto";
 
@@ -41,6 +43,7 @@ beforeEach(() => {
   process.env = { ...originalEnv };
   delete process.env.GOOGLE_CLOUD_PROJECT;
   delete process.env.K_SERVICE;
+  delete process.env.BYOK_ENCRYPTION_KEY;
   process.env.SESSION_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
   resetMemoryDbForTests();
 });
@@ -58,7 +61,7 @@ describe("BYOK at-rest encryption", () => {
     const sealed = encryptApiKeyAtRest(KEY, USER, "anthropic");
     expect(sealed).toMatch(/^v1\./);
     expect(sealed).not.toContain(KEY);
-    expect(decryptApiKeyAtRest(sealed, USER, "anthropic")).toBe(KEY);
+    expect(decryptApiKeyAtRest(sealed, USER, "anthropic")).toEqual({ apiKey: KEY, stale: false });
 
     expect(decryptApiKeyAtRest(sealed, "999", "anthropic")).toBeNull();
     expect(decryptApiKeyAtRest(sealed, USER, "openai")).toBeNull();
@@ -74,6 +77,67 @@ describe("BYOK at-rest encryption", () => {
     const sealed = encryptApiKeyAtRest(KEY, USER, "anthropic");
     process.env.SESSION_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
     expect(decryptApiKeyAtRest(sealed, USER, "anthropic")).toBeNull();
+  });
+});
+
+describe("dedicated BYOK_ENCRYPTION_KEY", () => {
+  const PATH = `users/${USER}/llmCredentials/default`;
+  const storedCiphertext = () =>
+    (globalThis.__signalspecMemoryDb!.docs.get(PATH) as { ciphertext: string }).ciphertext;
+
+  it("keeps the SESSION_ENCRYPTION_KEY-derived key when unset", () => {
+    delete process.env.BYOK_ENCRYPTION_KEY;
+    const sealed = encryptApiKeyAtRest(KEY, USER, "anthropic");
+    process.env.BYOK_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
+    // The unset-mode ciphertext is exactly the legacy format the fallback opens.
+    expect(decryptApiKeyAtRest(sealed, USER, "anthropic")).toEqual({ apiKey: KEY, stale: true });
+  });
+
+  it("encrypts with the dedicated key when set, independent of SESSION_ENCRYPTION_KEY rotation", () => {
+    process.env.BYOK_ENCRYPTION_KEY = crypto.randomBytes(32).toString("base64");
+    const sealed = encryptApiKeyAtRest(KEY, USER, "anthropic");
+    expect(decryptApiKeyAtRest(sealed, USER, "anthropic")).toEqual({ apiKey: KEY, stale: false });
+
+    process.env.SESSION_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
+    expect(decryptApiKeyAtRest(sealed, USER, "anthropic")).toEqual({ apiKey: KEY, stale: false });
+
+    delete process.env.BYOK_ENCRYPTION_KEY;
+    expect(decryptApiKeyAtRest(sealed, USER, "anthropic")).toBeNull();
+  });
+
+  it("fails with a wrong dedicated key and rejects malformed key material", () => {
+    process.env.BYOK_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
+    const sealed = encryptApiKeyAtRest(KEY, USER, "anthropic");
+    process.env.BYOK_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
+    expect(decryptApiKeyAtRest(sealed, USER, "anthropic")).toBeNull();
+
+    process.env.BYOK_ENCRYPTION_KEY = "deadbeef";
+    expect(() => encryptApiKeyAtRest(KEY, USER, "anthropic")).toThrow(EncryptionConfigError);
+    expect(() => decryptApiKeyAtRest(sealed, USER, "anthropic")).toThrow(/BYOK_ENCRYPTION_KEY/);
+  });
+
+  it("decrypts a legacy saved key and lazily migrates it to the dedicated key", async () => {
+    delete process.env.BYOK_ENCRYPTION_KEY;
+    await saveLLMCredential(USER, { provider: "anthropic", apiKey: KEY });
+    const legacy = storedCiphertext();
+
+    process.env.BYOK_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
+    const loaded = (await loadDecryptedLLMCredential(USER))!;
+    expect(loaded.apiKey).toBe(KEY);
+
+    const migrated = storedCiphertext();
+    expect(migrated).not.toBe(legacy);
+    expect(rawMemoryDump()).not.toContain(KEY);
+    expect(decryptApiKeyAtRest(migrated, USER, "anthropic")).toEqual({ apiKey: KEY, stale: false });
+
+    // The returned version matches the migrated ciphertext, so outcomes still record.
+    await recordLLMCredentialUse(USER, null, loaded.version);
+    expect(typeof (await getLLMCredentialMetadata(USER))?.lastUsedAt).toBe("string");
+
+    // Rotating SESSION_ENCRYPTION_KEY no longer breaks the migrated key.
+    process.env.SESSION_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
+    expect((await loadDecryptedLLMCredential(USER))?.apiKey).toBe(KEY);
+    expect(storedCiphertext()).toBe(migrated);
   });
 });
 

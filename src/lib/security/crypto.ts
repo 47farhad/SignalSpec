@@ -74,7 +74,7 @@ export class InvalidPublicGitHubUrlError extends Error {
 // Key Resolution & AES-256-GCM Encryption
 // ============================================================================
 
-function decodeKeyMaterial(rawKey: string): Buffer {
+function decodeKeyMaterial(rawKey: string, envName = "SESSION_ENCRYPTION_KEY"): Buffer {
   const trimmed = rawKey.trim();
 
   // 64-character hex representation (exact 32 bytes)
@@ -92,7 +92,7 @@ function decodeKeyMaterial(rawKey: string): Buffer {
   }
 
   throw new EncryptionConfigError(
-    "SESSION_ENCRYPTION_KEY must be a 32-byte key encoded as 64 hex characters or 32-byte base64.",
+    `${envName} must be a 32-byte key encoded as 64 hex characters or 32-byte base64.`,
   );
 }
 
@@ -238,17 +238,23 @@ export function decryptPayload<T>(
 
 const BYOK_AT_REST_HKDF_INFO = "signalspec/byok-at-rest/v1";
 
-/** Derives the at-rest BYOK key from `SESSION_ENCRYPTION_KEY` (domain-separated from cookie encryption). */
-function deriveByokAtRestKey(keyHexOverride?: string): Buffer {
+function hkdfByokAtRestKey(rootKey: Buffer): Buffer {
   return Buffer.from(
-    crypto.hkdfSync(
-      "sha256",
-      resolveEncryptionKey(keyHexOverride),
-      Buffer.alloc(0),
-      BYOK_AT_REST_HKDF_INFO,
-      KEY_BYTE_LENGTH,
-    ),
+    crypto.hkdfSync("sha256", rootKey, Buffer.alloc(0), BYOK_AT_REST_HKDF_INFO, KEY_BYTE_LENGTH),
   );
+}
+
+/**
+ * At-rest BYOK keys, current first: HKDF of `BYOK_ENCRYPTION_KEY` when set, then the legacy
+ * HKDF of `SESSION_ENCRYPTION_KEY` (domain-separated from cookie encryption) for old ciphertexts.
+ */
+function deriveByokAtRestKeys(keyHexOverride?: string): Buffer[] {
+  const legacy = hkdfByokAtRestKey(resolveEncryptionKey(keyHexOverride));
+  const dedicated = process.env.BYOK_ENCRYPTION_KEY;
+  if (dedicated === undefined || dedicated.trim().length === 0) {
+    return [legacy];
+  }
+  return [hkdfByokAtRestKey(decodeKeyMaterial(dedicated, "BYOK_ENCRYPTION_KEY")), legacy];
 }
 
 function byokAad(githubUserId: string, provider: string): Buffer {
@@ -263,25 +269,31 @@ export function encryptApiKeyAtRest(
   keyHexOverride?: string,
 ): string {
   return sealBytes(
-    deriveByokAtRestKey(keyHexOverride),
+    deriveByokAtRestKeys(keyHexOverride)[0],
     Buffer.from(apiKey, "utf8"),
     byokAad(githubUserId, provider),
   );
 }
 
-/** Decrypts a saved BYOK API key; returns `null` on tamper, wrong user/provider, or key rotation. */
+/**
+ * Decrypts a saved BYOK API key; returns `null` on tamper, wrong user/provider, or key rotation.
+ * `stale` is true when only the legacy key opened it, so the caller should re-encrypt and save it.
+ */
 export function decryptApiKeyAtRest(
   ciphertext: string,
   githubUserId: string,
   provider: string,
   keyHexOverride?: string,
-): string | null {
-  const plaintext = openBytes(
-    deriveByokAtRestKey(keyHexOverride),
-    ciphertext,
-    byokAad(githubUserId, provider),
-  );
-  return plaintext ? plaintext.toString("utf8") : null;
+): { apiKey: string; stale: boolean } | null {
+  const keys = deriveByokAtRestKeys(keyHexOverride);
+  const aad = byokAad(githubUserId, provider);
+  for (const [index, key] of keys.entries()) {
+    const plaintext = openBytes(key, ciphertext, aad);
+    if (plaintext) {
+      return { apiKey: plaintext.toString("utf8"), stale: index > 0 };
+    }
+  }
+  return null;
 }
 
 // ============================================================================

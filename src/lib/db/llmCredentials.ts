@@ -103,6 +103,7 @@ export async function deleteLLMCredential(githubUserId: string): Promise<void> {
 /**
  * Loads and decrypts the saved key for background use. Returns `null` when none is saved;
  * records `lastError` and returns `null` when the ciphertext no longer opens (e.g. key rotation).
+ * Ciphertext that only opens with the legacy `SESSION_ENCRYPTION_KEY`-derived key is re-encrypted.
  */
 export async function loadDecryptedLLMCredential(
   githubUserId: string,
@@ -110,9 +111,9 @@ export async function loadDecryptedLLMCredential(
   const doc = await readDoc<LLMCredentialDoc>(credentialPath(githubUserId));
   if (!doc || doc.lastError) return null;
 
-  const version = credentialVersion(doc);
-  const apiKey = decryptApiKeyAtRest(doc.ciphertext, githubUserId, doc.provider);
-  if (!apiKey) {
+  let version = credentialVersion(doc);
+  const opened = decryptApiKeyAtRest(doc.ciphertext, githubUserId, doc.provider);
+  if (!opened) {
     await recordLLMCredentialUse(
       githubUserId,
       "Saved key could not be decrypted. Delete it and save it again.",
@@ -120,13 +121,37 @@ export async function loadDecryptedLLMCredential(
     );
     return null;
   }
+  if (opened.stale) {
+    version = await reencryptLLMCredential(githubUserId, doc, opened.apiKey).catch(() => version);
+  }
   return {
     provider: doc.provider,
-    apiKey,
+    apiKey: opened.apiKey,
     modelFast: doc.modelFast,
     modelDeep: doc.modelDeep,
     version,
   };
+}
+
+/**
+ * Lazily migrates a legacy ciphertext to the current at-rest key. Skipped when the stored key
+ * was replaced meanwhile; returns the version of whatever ciphertext is stored afterwards.
+ */
+async function reencryptLLMCredential(
+  githubUserId: string,
+  doc: LLMCredentialDoc,
+  apiKey: string,
+): Promise<string> {
+  const path = credentialPath(githubUserId);
+  const expectedVersion = credentialVersion(doc);
+  const ciphertext = encryptApiKeyAtRest(apiKey, githubUserId, doc.provider);
+  return runDocTransaction(async (tx) => {
+    const current = await tx.get<LLMCredentialDoc>(path);
+    if (!current || credentialVersion(current) !== expectedVersion) return expectedVersion;
+    const next: LLMCredentialDoc = { ...current, ciphertext };
+    tx.set(path, next);
+    return credentialVersion(next);
+  });
 }
 
 /** Opaque fingerprint of the stored ciphertext; changes whenever the key is replaced. */

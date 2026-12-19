@@ -140,6 +140,7 @@ fi
 echo "==> [4/7] Verifying Secret Manager secrets (max 6) & runtime IAM..."
 REQUIRED_SECRETS=(
   "SESSION_ENCRYPTION_KEY"
+  "BYOK_ENCRYPTION_KEY"
 )
 OPTIONAL_SECRETS=(
   "GITHUB_PUBLIC_PAT"
