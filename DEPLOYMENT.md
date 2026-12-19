@@ -104,6 +104,9 @@ printf '%s' 'github_pat_your_readonly_token' | gcloud secrets create GITHUB_PUBL
 # 4. 32-byte hex AES-256-GCM cookie encryption key (Required)
 openssl rand -hex 32 | tr -d '\n' | gcloud secrets create SESSION_ENCRYPTION_KEY --data-file=-
 
+# 4b. 32-byte hex HKDF root for opt-in saved BYOK keys (Required; decoupled from SESSION_ENCRYPTION_KEY rotation)
+openssl rand -hex 32 | tr -d '\n' | gcloud secrets create BYOK_ENCRYPTION_KEY --data-file=-
+
 # 5. Optional: Passcode-gated Gemini API key for keyless reviewers
 # printf '%s' 'AIzaSy...' | gcloud secrets create DEMO_FALLBACK_GEMINI_KEY --data-file=-
 
@@ -187,6 +190,6 @@ The script writes the demo workspace, `RepoGraph`, `SignalRun`, `SolutionSet`s, 
 | **Cloud Run** | `min-instances=0`, `max-instances=3`, `1 vCPU`, `1 GiB`, `concurrency=50`, `timeout=300s`, `--cpu-throttling`, `--no-use-http2`, default `*.run.app` URL | No `min-instances >= 1`, no Cloud Load Balancing, no Cloud Armor, no Static IPs, no VPC Connectors | `$0.00–$0.50/mo` (covered by 2M reqs + 360k vCPU-sec free tier) |
 | **Artifact Registry** | Single Docker repo with `keepCount: 2` cleanup policy deleting older/untagged images | Unbounded image builds exceeding 0.5 GB storage | `$0.00–$0.10/mo` (< 0.5 GB free tier) |
 | **Cloud Firestore** | Single `(default)` Native DB, 150 KB input cap, 24h anon expiry enforced lazily in app code | No TTL policies, no PITR, no scheduled backups, no secondary DBs | `$0.00/mo` (1 GiB + 50k reads / 20k writes daily free tier) |
-| **Secret Manager** | `<= 6` active secrets (`4` required + `0–2` optional), destroy old versions on rotation | > 6 active secret versions | `$0.00/mo` (6 active versions free) |
+| **Secret Manager** | `<= 6` active secrets (`5` required + `0–1` optional), destroy old versions on rotation | > 6 active secret versions | `$0.00/mo` (6 active versions free) |
 | **Cloud SQL / Redis** | Not used (stateless app + Firestore + in-browser `sessionStorage` BYOK keys) | Managed Postgres / Memorystore fixed monthly charges | `$0.00/mo` |
 | **Estimated Total** | **Low-to-moderate demo traffic** | **All always-on/enterprise GCP add-ons excluded** | **$0–$2/month** |

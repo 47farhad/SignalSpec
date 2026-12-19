@@ -81,6 +81,16 @@ resource "google_cloud_run_v2_service" "signalspec" {
         }
       }
 
+      env {
+        name = "BYOK_ENCRYPTION_KEY"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.byok_encryption_key.secret_id
+            version = "latest"
+          }
+        }
+      }
+
       dynamic "env" {
         for_each = toset(var.active_optional_secrets)
         content {
@@ -108,6 +118,7 @@ resource "google_cloud_run_v2_service" "signalspec" {
   depends_on = [
     google_project_service.apis,
     google_secret_manager_secret.session_encryption_key,
+    google_secret_manager_secret.byok_encryption_key,
     google_project_iam_member.runtime,
   ]
 }
